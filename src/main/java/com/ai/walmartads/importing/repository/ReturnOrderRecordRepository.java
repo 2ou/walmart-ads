@@ -6,9 +6,30 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.math.BigDecimal;
 import java.util.Collection;
+import java.util.List;
 
 public interface ReturnOrderRecordRepository extends JpaRepository<ReturnOrderRecord, Long> {
+
+    record RowSnapshot(
+            String businessKey,
+            String parentSku,
+            BigDecimal quantity,
+            String currentStatus,
+            BigDecimal totalRefundAmount
+    ) {
+    }
+
+    @Query("""
+            select new com.ai.walmartads.importing.repository.ReturnOrderRecordRepository$RowSnapshot(
+                r.businessKey, r.parentSku, r.quantity, r.currentStatus, r.totalRefundAmount
+            )
+              from ReturnOrderRecord r
+             where r.importFile.id = :importFileId
+             order by r.id asc
+            """)
+    List<RowSnapshot> findSnapshotsByImportFileId(@Param("importFileId") Long importFileId);
 
     /**
      * 批量删除指定导入文件版本关联的全部退货明细。

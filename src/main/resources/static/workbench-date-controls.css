@@ -1,0 +1,448 @@
+/* Shared date surfaces for the workbench shell, legacy controls and React pickers. */
+.workbench {
+  --wb-date-accent: var(--wb-blue, #0071e3);
+  --wb-date-selection: #dfeeff;
+  --wb-date-track: #ededf0;
+  --wb-date-hover: rgba(255, 255, 255, .62);
+  --wb-date-border: var(--wb-control-border, rgba(29, 29, 31, .19));
+  --wb-date-corner: 10px;
+  --wb-date-popup-radius: 16px;
+  --wb-date-height: 36px;
+  --wb-date-segment-height: 32px;
+  --wb-date-segment-shadow: 0 1px 3px rgba(29, 29, 31, .15);
+}
+
+/* Preserve each group's existing layout while sharing the same segment treatment. */
+.workbench .app-shell .period-switch,
+.workbench .view :is(.diagnosis-mode-switch, .diagnosis-period-chips, .inventory-range, .finance-presets),
+.workbench .view #orderFlowQuick {
+  gap: 2px;
+  max-inline-size: 100%;
+  padding: 3px;
+  border: 1px solid var(--wb-hairline);
+  border-radius: var(--wb-date-corner);
+  background: var(--wb-date-track);
+}
+
+.workbench .app-shell .period-button,
+.workbench .view :is(.diagnosis-mode-button, .diagnosis-range-button, [data-inventory-range], .finance-preset-btn),
+.workbench .view #orderFlowQuick .filter-button {
+  min-block-size: var(--wb-date-segment-height);
+  padding-block: 4px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--wb-secondary);
+  box-shadow: none;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.workbench .app-shell .period-button:hover,
+.workbench .view :is(.diagnosis-mode-button, .diagnosis-range-button, [data-inventory-range], .finance-preset-btn):hover,
+.workbench .view #orderFlowQuick .filter-button:hover {
+  background: var(--wb-date-hover);
+  color: var(--wb-ink);
+}
+
+.workbench .app-shell .period-button:is(.active, [aria-pressed="true"]),
+.workbench .view :is(.diagnosis-mode-button, .diagnosis-range-button, [data-inventory-range], .finance-preset-btn):is(.active, [aria-pressed="true"]),
+.workbench .view #orderFlowQuick .filter-button:is(.active, [aria-pressed="true"]) {
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  box-shadow: var(--wb-date-segment-shadow);
+}
+
+.workbench .view .finance-preset-btn.is-estimate {
+  border-style: dashed;
+  border-color: var(--wb-date-border);
+  color: #0756a6;
+}
+
+.workbench .view .finance-preset-btn.is-estimate:is(.active, [aria-pressed="true"]) {
+  border-style: solid;
+  border-color: var(--wb-date-accent);
+}
+
+.workbench :is(.period-button, .diagnosis-mode-button, .diagnosis-range-button, [data-inventory-range], [data-order-flow-quick], .finance-preset-btn, .diagnosis-day-step, .transit-eta-trigger, .transit-date-picker-nav, .transit-date-day, .transit-date-picker-action):focus-visible {
+  outline: 2px solid var(--wb-date-accent);
+  outline-offset: 1px;
+}
+
+/* Native fields remain available before the enhanced picker mounts. */
+.workbench :is(.app-shell, .view, dialog) :is(
+  input[type="date"],
+  input[type="datetime-local"],
+  input[type="month"],
+  input[type="time"],
+  input[type="week"],
+  #financeStartMonth,
+  #financeEndMonth,
+  #returnMonthSelect
+):not(.wb-date-source) {
+  min-inline-size: 0;
+  min-block-size: var(--wb-date-height);
+  max-inline-size: 100%;
+  padding-inline: 10px;
+  border: 1px solid var(--wb-date-border);
+  border-radius: var(--wb-date-corner);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  color-scheme: light;
+  font: 500 13px/1.25 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench :is(.app-shell, .view, dialog) :is(
+  input[type="date"],
+  input[type="datetime-local"],
+  input[type="month"],
+  input[type="time"],
+  input[type="week"],
+  #financeStartMonth,
+  #financeEndMonth,
+  #returnMonthSelect
+):not(.wb-date-source):focus-visible {
+  border-color: var(--wb-date-accent);
+  outline: 2px solid var(--wb-date-accent);
+  outline-offset: -1px;
+}
+
+.workbench :is(input[type="date"], input[type="datetime-local"], input[type="month"], input[type="time"], input[type="week"])::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+}
+
+.workbench .wb-date-source {
+  position: absolute !important;
+  inline-size: 1px !important;
+  block-size: 1px !important;
+  min-inline-size: 0 !important;
+  min-block-size: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+  border: 0 !important;
+  pointer-events: none;
+}
+
+.workbench .wb-legacy-date-field {
+  display: block;
+  min-inline-size: 0;
+  inline-size: 100%;
+  max-inline-size: 100%;
+}
+
+.workbench .wb-date-validation:not([hidden]) {
+  display: block;
+  margin-block-start: 4px;
+  color: #b3261e;
+  font-size: 12px;
+}
+
+@media (max-width: 520px) {
+  .workbench .operation-form .field:has(> input[type="datetime-local"]) {
+    grid-column: 1 / -1;
+  }
+}
+
+.workbench .app-shell .custom-period-popover {
+  gap: 10px;
+  padding: 15px;
+  border-color: var(--wb-hairline);
+  border-radius: var(--wb-date-popup-radius);
+  background: var(--wb-surface);
+  box-shadow: var(--wb-sheet-shadow);
+}
+
+.workbench .app-shell .custom-period-title {
+  color: var(--wb-ink);
+  font-size: 14px;
+  font-weight: 670;
+}
+
+.workbench .app-shell .custom-period-date-field {
+  min-inline-size: 0;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-secondary);
+  box-shadow: none;
+  font-size: 12px;
+}
+
+.workbench .app-shell .custom-period-date-divider {
+  align-self: end;
+  min-block-size: var(--wb-date-height);
+  display: grid;
+  place-items: center;
+}
+
+.workbench .view .diagnosis-range-shell {
+  grid-template-rows: auto minmax(40px, auto);
+  border-color: var(--wb-hairline);
+  background: var(--wb-surface);
+}
+
+.workbench .view .diagnosis-mode-switch {
+  justify-self: start;
+}
+
+.workbench .view .diagnosis-mode-button,
+.workbench .view .diagnosis-range-button {
+  block-size: auto;
+  inline-size: auto;
+  flex-basis: auto;
+  justify-content: center;
+}
+
+.workbench .view .diagnosis-mode-note {
+  color: var(--wb-secondary);
+  font-size: 11px;
+}
+
+.workbench .view .diagnosis-single-picker {
+  grid-template-columns: var(--wb-date-height) minmax(0, 156px) var(--wb-date-height);
+  align-items: end;
+  gap: 5px;
+  max-inline-size: 100%;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.workbench .view .diagnosis-day-step {
+  inline-size: var(--wb-date-height);
+  block-size: var(--wb-date-height);
+  border: 1px solid var(--wb-date-border);
+  border-radius: var(--wb-date-corner);
+  background: var(--wb-surface);
+}
+
+.workbench .view .diagnosis-day-step:hover:not(:disabled) {
+  border-color: var(--wb-date-accent);
+  background: var(--wb-date-selection);
+  color: var(--wb-date-accent);
+}
+
+.workbench .view :is(.diagnosis-single-date, .diagnosis-date-field) {
+  min-inline-size: 0;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-secondary);
+  box-shadow: none;
+  font-size: 12px;
+}
+
+.workbench .view .diagnosis-date-field {
+  inline-size: min(156px, 100%);
+}
+
+.workbench .view .diagnosis-date-divider {
+  padding-block-end: 0;
+  min-block-size: var(--wb-date-height);
+  display: grid;
+  place-items: center;
+}
+
+.workbench .view .diagnosis-apply-button {
+  min-block-size: var(--wb-date-height);
+  border-radius: var(--wb-date-corner);
+  font-size: 12px;
+}
+
+.workbench .view .return-month-control {
+  min-inline-size: min(206px, 100%);
+  max-inline-size: 100%;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--wb-secondary);
+}
+
+.workbench .view .return-month-control .wb-legacy-date-field {
+  inline-size: auto;
+  min-inline-size: min(150px, 100%);
+  flex: 1 1 150px;
+}
+
+.workbench .view .finance-est-field:has(input[type="date"]) {
+  inline-size: min(153px, 100%);
+  min-inline-size: 0;
+}
+
+.workbench .view .finance-est-field input[type="date"]:not(.wb-date-source) {
+  inline-size: 100%;
+}
+
+.workbench .order-flow-range .wb-legacy-date-field {
+  inline-size: min(146px, 100%);
+}
+
+/* Match the existing shipping calendar's keyboard and save behavior to the shared surface. */
+.workbench .transit-eta-trigger {
+  border-color: var(--wb-date-border);
+  border-radius: var(--wb-date-corner);
+  background: var(--wb-surface);
+  box-shadow: none;
+}
+
+.workbench .transit-eta-trigger:hover:not(:disabled),
+.workbench .transit-eta-trigger[aria-expanded="true"] {
+  border-color: var(--wb-date-accent);
+  background: var(--wb-surface);
+  box-shadow: 0 0 0 2px var(--wb-date-selection);
+}
+
+.workbench .transit-eta-date-value {
+  font: 600 13px/1.2 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.workbench .transit-eta-calendar-icon {
+  color: var(--wb-date-accent);
+  background: var(--wb-date-selection);
+}
+
+.workbench .transit-date-picker {
+  padding: 12px;
+  border-color: var(--wb-hairline);
+  border-radius: var(--wb-date-popup-radius);
+  color: var(--wb-ink);
+  background: var(--wb-surface);
+  box-shadow: var(--wb-sheet-shadow);
+}
+
+.workbench .transit-date-picker-title {
+  font-size: 14px;
+  font-weight: 680;
+}
+
+.workbench .transit-date-picker-nav {
+  border-radius: var(--wb-date-corner);
+}
+
+.workbench .transit-date-weekdays {
+  color: var(--wb-secondary);
+  font-size: 11px;
+}
+
+.workbench .transit-date-day {
+  border-radius: 8px;
+  color: var(--wb-ink);
+  font: 550 13px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench .transit-date-day.is-outside {
+  color: var(--wb-muted);
+}
+
+.workbench :is(.transit-date-day, .transit-date-picker-nav, .transit-date-picker-action):hover {
+  border-color: transparent;
+  color: var(--wb-date-accent);
+  background: var(--wb-date-selection);
+}
+
+.workbench .transit-date-day.is-today {
+  color: var(--wb-date-accent);
+  box-shadow: inset 0 0 0 1px var(--wb-date-accent);
+}
+
+.workbench .transit-date-day.is-selected {
+  background: var(--wb-date-accent);
+  color: #fff;
+  box-shadow: none;
+}
+
+.workbench .transit-date-picker-action {
+  border-radius: var(--wb-date-corner);
+  font-size: 12px;
+}
+
+.workbench .transit-date-picker-action.primary {
+  color: #0756a6;
+  background: var(--wb-date-selection);
+}
+
+@media (max-width: 640px) {
+  .workbench {
+    --wb-date-segment-height: 42px;
+  }
+
+  .workbench .view .diagnosis-range-content {
+    flex-wrap: wrap;
+  }
+
+  .workbench .view .diagnosis-mode-switch {
+    justify-self: stretch;
+  }
+
+  .workbench .view .diagnosis-mode-button,
+  .workbench .view .diagnosis-range-button {
+    padding-inline: 8px;
+  }
+
+  .workbench .view .diagnosis-custom-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    inline-size: 100%;
+    max-inline-size: 100%;
+  }
+
+  .workbench .view .diagnosis-date-field {
+    inline-size: 100%;
+  }
+
+  .workbench :is(.view .diagnosis-custom-fields .diagnosis-date-divider, .app-shell .custom-period-date-divider) {
+    display: none;
+  }
+
+  .workbench .view .diagnosis-apply-button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .workbench .app-shell .custom-period-date-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 360px) {
+  .workbench .view .diagnosis-custom-fields,
+  .workbench .app-shell .custom-period-date-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  .workbench {
+    --wb-date-height: 44px;
+    --wb-date-segment-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench :is(.period-button, .diagnosis-mode-button, .diagnosis-range-button, [data-inventory-range], [data-order-flow-quick], .finance-preset-btn, .transit-eta-trigger, .transit-date-day, .transit-date-picker) {
+    transition: none;
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .workbench :is(.period-button, .diagnosis-mode-button, .diagnosis-range-button, [data-inventory-range], [data-order-flow-quick], .finance-preset-btn, .transit-date-day):is(.active, [aria-pressed="true"], [aria-selected="true"]) {
+    border: 1px solid Highlight;
+  }
+}

@@ -1,6 +1,9 @@
 package com.ai.walmartads.finance;
 
 import com.ai.walmartads.common.WalmartImageUrl;
+import com.ai.walmartads.finance.FinanceEstimateService.CustomRangeOptions;
+import com.ai.walmartads.finance.FinanceEstimateService.CustomRangeResult;
+import com.ai.walmartads.finance.FinanceEstimateService.DailyPoint;
 import com.ai.walmartads.finance.FinanceEstimateService.EstimateOptions;
 import com.ai.walmartads.finance.FinanceEstimateService.EstimatedCycle;
 import com.ai.walmartads.finance.FinanceEstimateService.EstimatedStore;
@@ -230,7 +233,8 @@ public class FinanceAnalyticsService {
 
         Map<String, StyleMeta> latestMetaBySku = loadLatestStyleMeta();
         Map<String, CatalogInfo> catalogBySku = loadCatalogInfo();
-        List<StyleAggregate> aggregatedStyles = aggregateStyles(rangeStyles, latestMetaBySku, catalogBySku);
+        Set<String> clearanceParents = loadClearanceParents();
+        List<StyleAggregate> aggregatedStyles = aggregateStyles(rangeStyles, latestMetaBySku, catalogBySku, clearanceParents);
 
         int profitable = 0;
         int loss = 0;
@@ -251,7 +255,11 @@ public class FinanceAnalyticsService {
             totalStyleProfitCny = totalStyleProfitCny.add(s.profitCny());
             if (s.category() != null && !s.category().isBlank()) categories.add(s.category());
             if (s.season() != null && !s.season().isBlank()) seasons.add(s.season());
-            if (s.listingStatus() != null && !s.listingStatus().isBlank()) statuses.add(s.listingStatus());
+            if (s.clearance()) {
+                statuses.add("清算");
+            } else if (s.listingStatus() != null && !s.listingStatus().isBlank()) {
+                statuses.add(s.listingStatus());
+            }
         }
 
         StyleSummary styleSummary = new StyleSummary(
@@ -282,6 +290,221 @@ public class FinanceAnalyticsService {
                 styleSummary,
                 filterOptions,
                 aggregatedStyles
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public CustomRangePayload customRange(
+            LocalDate startDate,
+            LocalDate endDate,
+            boolean onlySettledAdDays,
+            boolean preferManualOnLowSample,
+            Integer minRefundSoldSample,
+            BigDecimal overrideExchangeRate,
+            BigDecimal overrideOffsiteFeeCny
+    ) {
+        List<StoreRow> actualStoreRows = loadStoreRows();
+        String workspaceStoreName = WorkspaceContext.current().map(WorkspacePrincipal::storeName).orElse(null);
+        StoreRow latestActual = actualStoreRows.isEmpty() ? null : actualStoreRows.getLast();
+        String accountCode = latestActual == null ? null : latestActual.accountCode();
+        String companyName = latestActual == null || latestActual.companyName() == null
+                ? workspaceStoreName : latestActual.companyName();
+        BigDecimal latestFx = latestActual == null ? null : latestActual.exchangeRate();
+
+        int sampleThreshold = minRefundSoldSample == null
+                ? FinanceEstimateService.DEFAULT_MIN_REFUND_SOLD_SAMPLE
+                : minRefundSoldSample;
+
+        CustomRangeResult result = estimateService.computeCustomRange(
+                latestFx,
+                accountCode,
+                companyName,
+                new CustomRangeOptions(
+                        startDate,
+                        endDate,
+                        overrideExchangeRate,
+                        overrideOffsiteFeeCny,
+                        onlySettledAdDays,
+                        preferManualOnLowSample,
+                        sampleThreshold
+                )
+        );
+
+        BigDecimal operatingProfitCny = result.store() == null ? null
+                : operatingProfit(result.store().grossProfitCny(),
+                result.store().inventoryReimbursementUsd(), result.exchangeRate());
+
+        CustomRangeMeta meta = new CustomRangeMeta(
+                accountCode,
+                companyName,
+                result.requestedStartDate() == null ? null : result.requestedStartDate().toString(),
+                result.requestedEndDate() == null ? null : result.requestedEndDate().toString(),
+                result.effectiveStartDate() == null ? null : result.effectiveStartDate().toString(),
+                result.effectiveEndDate() == null ? null : result.effectiveEndDate().toString(),
+                result.requestedDays(),
+                result.effectiveDays(),
+                result.excludedUnsettledAdDays(),
+                result.onlySettledAdDays(),
+                result.preferManualOnLowSample(),
+                result.minRefundSoldSample(),
+                result.lowSampleFallbackSkuCount(),
+                result.earliestOrderDate() == null ? null : result.earliestOrderDate().toString(),
+                result.latestOrderDate() == null ? null : result.latestOrderDate().toString(),
+                result.latestAdDate() == null ? null : result.latestAdDate().toString(),
+                result.wfsCoveredThrough() == null ? null : result.wfsCoveredThrough().toString(),
+                result.storageCoveredThrough() == null ? null : result.storageCoveredThrough().toString(),
+                result.returnCoveredThrough() == null ? null : result.returnCoveredThrough().toString(),
+                result.adCoveredDays(),
+                result.wfsCoveredDays(),
+                result.storageCoveredDays(),
+                result.returnCoveredDays(),
+                result.wfsActualUsed(),
+                result.storageActualUsed(),
+                result.returnActualUsed(),
+                result.calibrationMonths(),
+                result.defaultExchangeRate(),
+                result.exchangeRate(),
+                result.offsiteFeeCny(),
+                operatingProfitCny,
+                FinanceEstimateService.REFUND_COST_RECOVERY_RATE,
+                result.emptyReason()
+        );
+
+        if (result.store() == null) {
+            return new CustomRangePayload(
+                    meta,
+                    null,
+                    List.of(),
+                    List.of(),
+                    new StyleSummary(0, 0, 0, 0, List.of(), 0, ZERO, ZERO, ZERO, ZERO),
+                    new FilterOptions(List.of(), List.of(), List.of()),
+                    List.of()
+            );
+        }
+
+        StoreRow storeRow = toStoreRow(result.store(), FinanceEstimateService.STAGE_CUSTOM_RANGE);
+        KpiSummary kpi = aggregateStoreKpi(List.of(storeRow));
+
+        EstimateContext breakdownCtx = new EstimateContext(
+                storeRow.reportMonth(),
+                FinanceEstimateService.STAGE_CUSTOM_RANGE,
+                meta.effectiveStartDate(),
+                meta.effectiveEndDate(),
+                result.effectiveDays(),
+                result.effectiveDays(),
+                meta.latestOrderDate(),
+                meta.latestAdDate(),
+                result.calibrationMonths(),
+                result.defaultExchangeRate(),
+                result.exchangeRate(),
+                result.offsiteFeeCny(),
+                result.effectiveDays() == result.wfsCoveredDays(),
+                result.effectiveDays() == result.storageCoveredDays(),
+                result.effectiveDays() == result.returnCoveredDays(),
+                true,
+                List.of(),
+                result.effectiveDays(),
+                result.wfsCoveredDays(),
+                result.storageCoveredDays(),
+                result.adCoveredDays(),
+                result.returnCoveredDays(),
+                meta.wfsCoveredThrough(),
+                meta.storageCoveredThrough(),
+                meta.returnCoveredThrough(),
+                operatingProfitCny,
+                FinanceEstimateService.REFUND_COST_RECOVERY_RATE
+        );
+        List<BreakdownItem> breakdown = buildBreakdown(kpi, true, true, breakdownCtx);
+
+        List<DailyTrendPoint> dailyTrend = result.dailyPoints().stream()
+                .map(this::toDailyTrendPoint)
+                .toList();
+
+        List<StyleRow> rangeStyles = result.styles().stream()
+                .map(this::toStyleRow)
+                .toList();
+        Map<String, StyleMeta> latestMetaBySku = loadLatestStyleMeta();
+        Map<String, CatalogInfo> catalogBySku = loadCatalogInfo();
+        Set<String> clearanceParents = loadClearanceParents();
+        List<StyleAggregate> aggregatedStyles = aggregateStyles(rangeStyles, latestMetaBySku, catalogBySku, clearanceParents);
+
+        int profitable = 0;
+        int loss = 0;
+        int totalStyleSalesQty = 0;
+        BigDecimal totalStyleRevUsd = ZERO;
+        BigDecimal totalStyleRevCny = ZERO;
+        BigDecimal totalStyleProfitCny = ZERO;
+        Set<String> categories = new TreeSet<>();
+        Set<String> seasons = new TreeSet<>();
+        Set<String> statuses = new TreeSet<>();
+
+        for (StyleAggregate s : aggregatedStyles) {
+            if (s.profitCny().compareTo(ZERO) > 0) profitable++;
+            else if (s.profitCny().compareTo(ZERO) < 0) loss++;
+            totalStyleSalesQty += s.salesQty();
+            totalStyleRevUsd = totalStyleRevUsd.add(s.salesRevenueUsd());
+            totalStyleRevCny = totalStyleRevCny.add(s.salesRevenueCny());
+            totalStyleProfitCny = totalStyleProfitCny.add(s.profitCny());
+            if (s.category() != null && !s.category().isBlank()) categories.add(s.category());
+            if (s.season() != null && !s.season().isBlank()) seasons.add(s.season());
+            if (s.clearance()) {
+                statuses.add("清算");
+            } else if (s.listingStatus() != null && !s.listingStatus().isBlank()) {
+                statuses.add(s.listingStatus());
+            }
+        }
+
+        StyleSummary styleSummary = new StyleSummary(
+                aggregatedStyles.size(),
+                profitable,
+                loss,
+                1,
+                List.of(),
+                totalStyleSalesQty,
+                scale2(totalStyleRevUsd),
+                scale2(totalStyleRevCny),
+                scale2(totalStyleProfitCny),
+                ratio(totalStyleProfitCny, totalStyleRevCny)
+        );
+        FilterOptions filterOptions = new FilterOptions(
+                List.copyOf(categories),
+                List.copyOf(seasons),
+                List.copyOf(statuses)
+        );
+
+        return new CustomRangePayload(
+                meta,
+                kpi,
+                dailyTrend,
+                breakdown,
+                styleSummary,
+                filterOptions,
+                aggregatedStyles
+        );
+    }
+
+    private DailyTrendPoint toDailyTrendPoint(DailyPoint d) {
+        return new DailyTrendPoint(
+                d.date().toString(),
+                d.salesQty(),
+                d.salesRevenueUsd(),
+                d.salesRevenueCny(),
+                d.refundUsd(),
+                d.commissionUsd(),
+                d.wfsFeeUsd(),
+                d.adSpendUsd(),
+                d.storageFeeUsd(),
+                d.netSettlementUsd(),
+                d.netSettlementCny(),
+                d.purchaseCostCny(),
+                d.firstLegCostCny(),
+                d.offsiteFeeCny(),
+                d.grossProfitCny(),
+                d.profitMargin(),
+                d.adCovered(),
+                d.wfsActual(),
+                d.storageActual(),
+                d.returnActual()
         );
     }
 
@@ -411,6 +634,9 @@ public class FinanceAnalyticsService {
         List<StyleRow> lifetimeBasis = actualRows.isEmpty() ? estimatedRows : actualRows;
         StyleLifetimeSummary lifetime = summarizeStyleLifetime(lifetimeBasis, !actualRows.isEmpty(), estimatedRows.size());
 
+        boolean manualClearance = loadClearanceParents().contains(parentSku);
+        boolean clearance = manualClearance || isClearanceStatus(listingStatus);
+
         return new StyleDetailPayload(
                 parentSku,
                 catalog == null ? null : catalog.productName(),
@@ -418,6 +644,8 @@ public class FinanceAnalyticsService {
                 category,
                 season,
                 listingStatus,
+                clearance,
+                manualClearance,
                 ownerName,
                 lifetime,
                 months
@@ -513,6 +741,7 @@ public class FinanceAnalyticsService {
         int wfsCoveredDays = selectedEstimates.stream().mapToInt(EstimatedCycle::wfsCoveredDays).sum();
         int storageCoveredDays = selectedEstimates.stream().mapToInt(EstimatedCycle::storageCoveredDays).sum();
         int adCoveredDays = selectedEstimates.stream().mapToInt(EstimatedCycle::adCoveredDays).sum();
+        int returnCoveredDays = selectedEstimates.stream().mapToInt(EstimatedCycle::returnCoveredDays).sum();
         BigDecimal estimateOperatingProfit = selectedEstimates.stream().map(c -> operatingProfit(
                         c.store().grossProfitCny(), c.store().inventoryReimbursementUsd(), c.exchangeRate()))
                 .reduce(ZERO, BigDecimal::add);
@@ -531,14 +760,17 @@ public class FinanceAnalyticsService {
                 primary.offsiteFeeCny(),
                 coverageDays == wfsCoveredDays,
                 coverageDays == storageCoveredDays,
+                coverageDays == returnCoveredDays,
                 singleEstimate,
                 selectedEstimates.stream().map(EstimatedCycle::reportMonth).toList(),
                 coverageDays,
                 wfsCoveredDays,
                 storageCoveredDays,
                 adCoveredDays,
+                returnCoveredDays,
                 primary.wfsCoveredThrough() == null ? null : primary.wfsCoveredThrough().toString(),
                 primary.storageCoveredThrough() == null ? null : primary.storageCoveredThrough().toString(),
+                primary.returnCoveredThrough() == null ? null : primary.returnCoveredThrough().toString(),
                 estimateOperatingProfit,
                 FinanceEstimateService.REFUND_COST_RECOVERY_RATE
         );
@@ -549,7 +781,10 @@ public class FinanceAnalyticsService {
     }
 
     private StoreRow toStoreRow(EstimatedCycle cycle) {
-        EstimatedStore s = cycle.store();
+        return toStoreRow(cycle.store(), cycle.estimateStage());
+    }
+
+    private StoreRow toStoreRow(EstimatedStore s, String stage) {
         return new StoreRow(
                 s.accountCode(), s.companyName(), s.reportYear(), s.reportMonth(), s.settlementPeriod(),
                 s.exchangeRate(), s.salesRevenueUsd(), s.refundUsd(), s.commissionUsd(), s.wfsFeeUsd(),
@@ -557,7 +792,7 @@ public class FinanceAnalyticsService {
                 s.promoDiscountUsd(), s.otherPlatformFeeUsd(), s.netSettlementUsd(), s.settlementRatio(),
                 s.netSettlementCny(), s.purchaseCostCny(), s.firstLegFreightCny(), ZERO, s.offsiteFeeCny(),
                 s.grossProfitCny(), s.profitMargin(), s.salesQty(), s.refundQty(), s.returnQty(),
-                true, null, true, cycle.estimateStage()
+                true, null, true, stage
         );
     }
 
@@ -570,7 +805,7 @@ public class FinanceAnalyticsService {
                 es.inventoryReimbursementUsd(), es.inventoryDisposalUsd(), es.otherPlatformFeeUsd(),
                 es.netSettlementUsd(), es.netSettlementCny(), es.purchaseCostCny(),
                 es.firstLegCostCny(), es.offsiteFeeCny(), es.profitCny(),
-                true, es.costBasis()
+                true, es.costBasis(), es.refundBasis()
         );
     }
 
@@ -686,13 +921,14 @@ public class FinanceAnalyticsService {
                 ? "广告未齐" : salesTag;
         String wfsTag = ctx == null ? "财务正式" : coverageTag(ctx.wfsCoveredDays(), ctx.coverageDays());
         String stoTag = ctx == null ? "财务正式" : coverageTag(ctx.storageCoveredDays(), ctx.coverageDays());
+        String retTag = ctx == null ? "财务正式" : returnCoverageTag(ctx.returnCoveredDays(), ctx.coverageDays());
         String estTag = !hasEstimate ? "财务正式" : (allEstimate ? "费率预估" : "含预估");
         String sumTag = !hasEstimate ? "财务正式" : (allEstimate ? "推算汇总" : "含预估");
         String offTag = !hasEstimate ? "财务正式" : (allEstimate ? "手工参数" : "含预估");
 
         List<BreakdownItem> items = new ArrayList<>();
         items.add(new BreakdownItem("sales", "销售收入", "REVENUE", kpi.salesRevenueUsd(), kpi.salesRevenueCny(), BigDecimal.ONE, salesTag));
-        items.add(new BreakdownItem("refund", "销售订单退款", "PLATFORM_DEDUCTION", kpi.refundUsd(), scale2(kpi.refundUsd().multiply(fx)), ratio(kpi.refundUsd(), revUsd), estTag));
+        items.add(new BreakdownItem("refund", "销售订单退款", "PLATFORM_DEDUCTION", kpi.refundUsd(), scale2(kpi.refundUsd().multiply(fx)), ratio(kpi.refundUsd(), revUsd), retTag));
         items.add(new BreakdownItem("wfs", "WFS 配送费", "PLATFORM_DEDUCTION", kpi.wfsFeeUsd(), scale2(kpi.wfsFeeUsd().multiply(fx)), ratio(kpi.wfsFeeUsd(), revUsd), wfsTag));
         items.add(new BreakdownItem("commission", "平台佣金", "PLATFORM_DEDUCTION", kpi.commissionUsd(), scale2(kpi.commissionUsd().multiply(fx)), ratio(kpi.commissionUsd(), revUsd), hasEstimate ? "按订单规则预估" : "财务正式"));
         items.add(new BreakdownItem("ads", "站内广告费", "PLATFORM_DEDUCTION", kpi.adSpendUsd(), scale2(kpi.adSpendUsd().multiply(fx)), ratio(kpi.adSpendUsd(), revUsd), adsTag));
@@ -719,10 +955,16 @@ public class FinanceAnalyticsService {
         return coveredDays == periodDays ? "WFS实扣" : "实扣+预估";
     }
 
+    private static String returnCoverageTag(int coveredDays, int periodDays) {
+        if (coveredDays == 0) return "费率预估";
+        return coveredDays == periodDays ? "实退明细" : "实退+预估";
+    }
+
     private List<StyleAggregate> aggregateStyles(
             List<StyleRow> rows,
             Map<String, StyleMeta> latestMetaBySku,
-            Map<String, CatalogInfo> catalogBySku
+            Map<String, CatalogInfo> catalogBySku,
+            Set<String> clearanceParents
     ) {
         Map<String, List<StyleRow>> grouped = new LinkedHashMap<>();
         for (StyleRow r : rows) {
@@ -739,6 +981,7 @@ public class FinanceAnalyticsService {
             BigDecimal otherUsd = ZERO, netUsd = ZERO, netCny = ZERO, purCny = ZERO, flCny = ZERO, offCny = ZERO, profCny = ZERO;
             boolean hasEstimated = false;
             String costBasis = "FINANCE_ACTUAL";
+            String refundBasis = null;
 
             Set<String> months = new LinkedHashSet<>();
             for (StyleRow r : group) {
@@ -746,6 +989,9 @@ public class FinanceAnalyticsService {
                 if (r.estimated()) {
                     hasEstimated = true;
                     costBasis = r.costBasis();
+                    if (r.refundBasis() != null) {
+                        refundBasis = r.refundBasis();
+                    }
                 }
                 salesQty += r.salesQty();
                 refundQty += r.refundQty();
@@ -771,6 +1017,9 @@ public class FinanceAnalyticsService {
 
             StyleMeta meta = latestMetaBySku.get(sku);
             CatalogInfo cat = catalogBySku.get(sku);
+            String listingStatus = meta == null ? null : meta.listingStatus();
+            boolean manualClearance = clearanceParents.contains(sku.trim().toUpperCase(Locale.ROOT));
+            boolean clearance = manualClearance || isClearanceStatus(listingStatus);
             BigDecimal asp = salesQty > 0 ? revUsd.divide(BigDecimal.valueOf(salesQty), 2, RoundingMode.HALF_UP) : ZERO;
 
             result.add(new StyleAggregate(
@@ -779,7 +1028,9 @@ public class FinanceAnalyticsService {
                     cat == null ? null : cat.thumbUrl(),
                     meta == null ? null : meta.category(),
                     meta == null ? null : meta.season(),
-                    meta == null ? null : meta.listingStatus(),
+                    listingStatus,
+                    clearance,
+                    manualClearance,
                     meta == null ? null : meta.ownerName(),
                     months.size(),
                     salesQty,
@@ -811,7 +1062,8 @@ public class FinanceAnalyticsService {
                     scale2(profCny),
                     ratio(profCny, revCny),
                     hasEstimated,
-                    costBasis
+                    costBasis,
+                    refundBasis
             ));
         }
 
@@ -927,7 +1179,8 @@ public class FinanceAnalyticsService {
                 bd(rs.getBigDecimal("offsite_fee_cny")),
                 bd(rs.getBigDecimal("profit_cny")),
                 false,
-                "FINANCE_ACTUAL"
+                "FINANCE_ACTUAL",
+                null
         ), params.toArray());
     }
 
@@ -947,6 +1200,26 @@ public class FinanceAnalyticsService {
             map.put(sku, new StyleMeta(cat, sea, st, own));
         });
         return map;
+    }
+
+    private Set<String> loadClearanceParents() {
+        try {
+            return jdbc.queryForList("""
+                    select parent_sku
+                      from wm_ads_parent_lifecycle
+                     where replenishment_mode = 'CLEARANCE'
+                    """, String.class).stream()
+                    .filter(sku -> sku != null && !sku.isBlank())
+                    .map(sku -> sku.trim().toUpperCase(Locale.ROOT))
+                    .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        } catch (DataAccessException ignored) {
+            // Allow finance queries to succeed in minimal test schemas without a lifecycle table
+            return Set.of();
+        }
+    }
+
+    private static boolean isClearanceStatus(String status) {
+        return status != null && status.contains("清算");
     }
 
     private Map<String, CatalogInfo> loadCatalogInfo() {
@@ -1030,7 +1303,7 @@ public class FinanceAnalyticsService {
             BigDecimal inventoryReimbursementUsd, BigDecimal inventoryDisposalUsd, BigDecimal otherPlatformFeeUsd,
             BigDecimal netSettlementUsd, BigDecimal netSettlementCny, BigDecimal purchaseCostCny,
             BigDecimal firstLegCostCny, BigDecimal offsiteFeeCny, BigDecimal profitCny,
-            boolean estimated, String costBasis
+            boolean estimated, String costBasis, String refundBasis
     ) {
     }
 
@@ -1086,14 +1359,17 @@ public class FinanceAnalyticsService {
             BigDecimal offsiteFeeCnyUsed,
             boolean wfsActualUsed,
             boolean storageActualUsed,
+            boolean returnActualUsed,
             boolean customDatesEditable,
             List<String> includedEstimateMonths,
             int coverageDays,
             int wfsCoveredDays,
             int storageCoveredDays,
             int adCoveredDays,
+            int returnCoveredDays,
             String wfsCoveredThrough,
             String storageCoveredThrough,
+            String returnCoveredThrough,
             BigDecimal operatingProfitCny,
             BigDecimal refundCostRecoveryRate
     ) {
@@ -1219,6 +1495,8 @@ public class FinanceAnalyticsService {
             String category,
             String season,
             String listingStatus,
+            boolean clearance,
+            boolean manualClearance,
             String ownerName,
             int monthsActive,
             int salesQty,
@@ -1250,7 +1528,80 @@ public class FinanceAnalyticsService {
             BigDecimal profitCny,
             BigDecimal profitMargin,
             boolean hasEstimatedData,
-            String costBasis
+            String costBasis,
+            String refundBasis
+    ) {
+    }
+
+    public record CustomRangePayload(
+            CustomRangeMeta meta,
+            KpiSummary kpi,
+            List<DailyTrendPoint> dailyTrend,
+            List<BreakdownItem> costBreakdown,
+            StyleSummary styleSummary,
+            FilterOptions filterOptions,
+            List<StyleAggregate> styles
+    ) {
+    }
+
+    public record CustomRangeMeta(
+            String accountCode,
+            String companyName,
+            String requestedStartDate,
+            String requestedEndDate,
+            String effectiveStartDate,
+            String effectiveEndDate,
+            int requestedDays,
+            int effectiveDays,
+            int excludedUnsettledAdDays,
+            boolean onlySettledAdDays,
+            boolean preferManualOnLowSample,
+            int minRefundSoldSample,
+            int lowSampleFallbackSkuCount,
+            String earliestOrderDate,
+            String latestOrderDate,
+            String latestAdDate,
+            String wfsCoveredThrough,
+            String storageCoveredThrough,
+            String returnCoveredThrough,
+            int adCoveredDays,
+            int wfsCoveredDays,
+            int storageCoveredDays,
+            int returnCoveredDays,
+            boolean wfsActualUsed,
+            boolean storageActualUsed,
+            boolean returnActualUsed,
+            List<String> calibrationMonths,
+            BigDecimal defaultExchangeRate,
+            BigDecimal exchangeRateUsed,
+            BigDecimal offsiteFeeCnyUsed,
+            BigDecimal operatingProfitCny,
+            BigDecimal refundCostRecoveryRate,
+            String emptyReason
+    ) {
+    }
+
+    public record DailyTrendPoint(
+            String date,
+            int salesQty,
+            BigDecimal salesRevenueUsd,
+            BigDecimal salesRevenueCny,
+            BigDecimal refundUsd,
+            BigDecimal commissionUsd,
+            BigDecimal wfsFeeUsd,
+            BigDecimal adSpendUsd,
+            BigDecimal storageFeeUsd,
+            BigDecimal netSettlementUsd,
+            BigDecimal netSettlementCny,
+            BigDecimal purchaseCostCny,
+            BigDecimal firstLegCostCny,
+            BigDecimal offsiteFeeCny,
+            BigDecimal grossProfitCny,
+            BigDecimal profitMargin,
+            boolean adCovered,
+            boolean wfsActual,
+            boolean storageActual,
+            boolean returnActual
     ) {
     }
 
@@ -1261,6 +1612,8 @@ public class FinanceAnalyticsService {
             String category,
             String season,
             String listingStatus,
+            boolean clearance,
+            boolean manualClearance,
             String ownerName,
             StyleLifetimeSummary lifetime,
             List<StyleMonthDetail> months

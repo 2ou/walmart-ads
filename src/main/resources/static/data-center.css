@@ -1,0 +1,313 @@
+.workbench #view-data-center {
+  --dc-padding: clamp(12px, 2cqi, 20px);
+  --dc-gap: 12px;
+  --dc-card-radius: 13px;
+  --dc-ok-ink: #146c46;
+  --dc-ok-fill: #e8f6ee;
+  --dc-warn-ink: #865008;
+  --dc-warn-fill: #fff2db;
+  --dc-error-ink: #a42b24;
+  --dc-error-fill: #fdf0ee;
+  --dc-blue-ink: #0756a6;
+}
+
+#view-data-center .data-center-hero .connector-hero-actions {
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+#view-data-center .connector-schedule {
+  min-inline-size: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--wb-hairline);
+  border-radius: var(--wb-control-radius);
+  background: var(--wb-inset);
+}
+
+#view-data-center .connector-schedule small {
+  color: var(--wb-muted);
+}
+
+#view-data-center .connector-schedule strong {
+  color: var(--wb-ink);
+  font-size: .75rem;
+  font-weight: 630;
+  white-space: normal;
+}
+
+#view-data-center .data-center-tabs {
+  display: flex;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  margin: 0 0 var(--wb-gap);
+  padding: 4px;
+  gap: 3px;
+  overflow-x: auto;
+  border: 1px solid var(--wb-hairline);
+  border-radius: 12px;
+  background: var(--wb-inset);
+}
+
+#view-data-center .data-center-tab {
+  flex: 1 0 auto;
+  min-inline-size: 0;
+  min-block-size: 40px;
+  padding-inline: clamp(8px, 2.1cqi, 19px);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wb-secondary);
+  font-size: .8125rem;
+  font-weight: 640;
+}
+
+#view-data-center .data-center-tab:hover {
+  background: var(--wb-surface);
+}
+
+#view-data-center .data-center-tab[aria-selected="true"] {
+  border-color: var(--wb-hairline);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  box-shadow: 0 1px 3px rgba(29, 29, 31, .14);
+}
+
+#view-data-center .data-center-tab:focus-visible,
+#view-data-center .data-center-switch:focus-visible {
+  outline: 2px solid var(--wb-blue);
+  outline-offset: -2px;
+}
+
+#view-data-center .data-center-panel:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--wb-gap);
+}
+
+#view-data-center .data-center-panel > :is(.panel, .data-center-summary-grid, .data-center-section-heading, .connector-browser-note) {
+  margin-block: 0;
+}
+
+#view-data-center .data-center-summary-grid .wb-metric-grid {
+  margin-block-end: 0;
+}
+
+#view-data-center :is(.data-center-source-grid, .data-center-sync-plan-grid) {
+  gap: var(--dc-gap);
+  padding-inline: var(--dc-padding);
+}
+
+#view-data-center .data-center-source-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr));
+  padding-block-end: var(--dc-padding);
+}
+
+#view-data-center .data-center-sync-plan-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(16rem, calc((100% - 2 * var(--dc-gap)) / 3))), 1fr));
+}
+
+#view-data-center :is(.data-center-source-card, .data-center-sync-plan-card) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-block-size: 0;
+  min-inline-size: 0;
+  gap: 11px;
+  padding: 14px;
+  border: 1px solid var(--wb-hairline);
+  border-radius: var(--dc-card-radius);
+  background: var(--wb-surface);
+  box-shadow: none;
+}
+
+#view-data-center .data-center-source-card:hover {
+  transform: none;
+}
+
+#view-data-center .data-center-sync-plan-card[data-enabled="false"] {
+  background: color-mix(in srgb, var(--wb-surface) 72%, var(--wb-inset));
+}
+
+#view-data-center .data-center-source-head {
+  display: grid;
+  gap: 4px;
+}
+
+#view-data-center :is(.data-center-source-head, .data-center-sync-plan-head) h3 {
+  margin: 0;
+  color: var(--wb-ink);
+  font-size: .9375rem;
+  font-weight: 690;
+  line-height: 1.35;
+}
+
+#view-data-center :is(.data-center-source-head > span, .data-center-sync-plan-head > div > span) {
+  color: var(--wb-muted);
+  font-size: .75rem;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+#view-data-center :is(.data-center-source-card > p, .data-center-sync-plan-card > .data-center-sync-note) {
+  flex: 0 0 auto;
+  margin: 0;
+  color: var(--wb-secondary);
+  font-size: .75rem;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#view-data-center :is(.data-center-source-card > footer, .data-center-sync-actions) {
+  display: flex;
+  margin-block-start: auto;
+}
+
+#view-data-center :is(.data-center-source-card > footer, .data-center-sync-actions) > .secondary-button {
+  inline-size: 100%;
+  min-block-size: 38px;
+  justify-content: center;
+  white-space: normal;
+}
+
+#view-data-center :is(.data-center-source-status, .data-center-sync-state) {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--wb-inset);
+  color: var(--wb-secondary);
+  font: 650 .75rem/1.25 var(--font-sans, system-ui, sans-serif);
+  white-space: nowrap;
+}
+
+#view-data-center .data-center-source-dot {
+  flex: 0 0 auto;
+  inline-size: 6px;
+  block-size: 6px;
+  background: currentColor;
+  box-shadow: none;
+}
+
+#view-data-center :is([data-tone="ok"] > .data-center-source-status, .data-center-sync-state[data-status="SUCCESS"]) {
+  background: var(--dc-ok-fill);
+  color: var(--dc-ok-ink);
+}
+
+#view-data-center :is([data-tone="warn"] > .data-center-source-status, .data-center-sync-state:is([data-status="PARTIAL"], [data-status="DEFERRED"], [data-status="LOGIN_REQUIRED"])) {
+  background: var(--dc-warn-fill);
+  color: var(--dc-warn-ink);
+}
+
+#view-data-center :is([data-tone="error"] > .data-center-source-status, .data-center-sync-state[data-status="FAILED"]) {
+  background: var(--dc-error-fill);
+  color: var(--dc-error-ink);
+}
+
+#view-data-center :is([data-tone="running"] > .data-center-source-status, .data-center-sync-state[data-status="RUNNING"]) {
+  background: var(--wb-selected);
+  color: var(--dc-blue-ink);
+}
+
+#view-data-center .data-center-sync-counts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 3.5rem), 1fr));
+  margin: 0;
+  gap: 6px;
+}
+
+#view-data-center .data-center-sync-counts > div {
+  min-inline-size: 0;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--wb-inset);
+  overflow-wrap: anywhere;
+}
+
+#view-data-center .data-center-sync-counts dt {
+  color: var(--wb-muted);
+  font-size: .6875rem;
+}
+
+#view-data-center .data-center-sync-counts dd {
+  margin: 3px 0 0;
+  color: var(--wb-ink);
+  font-size: .875rem;
+  font-weight: 690;
+  font-variant-numeric: tabular-nums;
+}
+
+#view-data-center .data-center-sync-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px 8px;
+  color: var(--wb-muted);
+  font-size: .75rem;
+  line-height: 1.4;
+}
+
+#view-data-center .data-center-switch.on::before {
+  background: var(--wb-blue);
+}
+
+#view-data-center :is(.data-center-mcp-runtime, .data-center-init-card) {
+  margin-inline: var(--dc-padding);
+  border-color: var(--wb-hairline);
+  border-radius: var(--dc-card-radius);
+  background: var(--wb-inset);
+}
+
+#view-data-center :is(.data-center-mcp-runtime, .data-center-init-card, .connector-browser-note) strong {
+  color: var(--wb-ink);
+  font-size: .8125rem;
+}
+
+#view-data-center :is(.data-center-mcp-runtime, .data-center-init-card, .connector-browser-note) small {
+  color: var(--wb-muted);
+  font-size: .75rem;
+  white-space: normal;
+}
+
+#view-data-center .data-center-section-heading h2 {
+  color: var(--wb-ink);
+  font-size: 1rem;
+}
+
+#view-data-center .data-center-section-heading p {
+  color: var(--wb-muted);
+  font-size: .75rem;
+  line-height: 1.5;
+}
+
+@container wb-page (max-width: 650px) {
+  #view-data-center .data-center-hero .connector-hero-actions {
+    justify-content: flex-start;
+  }
+
+  #view-data-center .data-center-tabs {
+    inline-size: 100%;
+  }
+}
+
+@media (pointer: coarse) {
+  #view-data-center :is(.data-center-tab, .data-center-source-card > footer > .secondary-button, .data-center-sync-actions > .secondary-button) {
+    min-block-size: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #view-data-center .data-center-tab {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  #view-data-center .data-center-tab[aria-selected="true"] {
+    border-color: Highlight;
+    color: Highlight;
+  }
+}

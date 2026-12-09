@@ -78,7 +78,10 @@ public class ImportService {
                     "The same document previously failed. Change the file content before rebuilding."));
         } else if (alreadyImported(candidate, sha256, replacementType)) {
             skipped = 1;
-            results.add(FileResult.skipped(candidate.path(), candidateLabel(candidate)));
+            ReturnImportSummary unchangedSummary = candidate.fileType() == ImportFileType.RETURN_ORDER
+                    ? processor.summarizeUnchangedReturnMonth(candidate.reportDate())
+                    : null;
+            results.add(FileResult.skipped(candidate.path(), candidateLabel(candidate), unchangedSummary));
         } else {
             ImportFile file = new ImportFile(
                     batch,
@@ -99,7 +102,7 @@ public class ImportService {
                 retainedFileIds.add(file.getId());
                 imported = 1;
                 results.add(FileResult.imported(candidate.path(), candidateLabel(candidate),
-                        processed.sourceRows(), processed.importedRows()));
+                        processed.sourceRows(), processed.importedRows(), processed.returnSummary()));
             } catch (Exception exception) {
                 failed = 1;
                 log.error("Memory upload import failed for {}", name, exception);
@@ -117,6 +120,93 @@ public class ImportService {
         String message = "发现 1 个文件，导入 %d，跳过 %d，失败 %d"
                 .formatted(imported, skipped, failed);
         batch.complete(1, imported, skipped, failed, message);
+        batchRepository.save(batch);
+        return new ImportRunResult(batch.getId(), batch.getStatus().name(), message, results);
+    }
+
+    /**
+     * Imports multiple product workbooks atomically inside a single batch so multi-file previews and
+     * confirmations stay consistent even when styles span multiple workbooks.
+     */
+    public ImportRunResult importUploadedProducts(
+            List<SourceFileCandidate> candidates,
+            List<byte[]> contents
+    ) throws IOException {
+        if (candidates == null || contents == null || candidates.isEmpty() || candidates.size() != contents.size()) {
+            throw new IllegalArgumentException("上传文件与导入类型不匹配");
+        }
+        if (candidates.size() == 1) {
+            return importUploaded(candidates.getFirst(), ImportSource.PRODUCT, contents.getFirst());
+        }
+        ImportBatch batch = batchRepository.save(new ImportBatch("database://workspace-upload"));
+        List<ImportFile> savedFiles = new ArrayList<>(candidates.size());
+        List<Long> fileIds = new ArrayList<>(candidates.size());
+        List<String> sourceReferences = new ArrayList<>(candidates.size());
+        for (int i = 0; i < candidates.size(); i++) {
+            SourceFileCandidate candidate = candidates.get(i);
+            byte[] content = contents.get(i);
+            if (candidate == null || candidate.fileType() != ImportFileType.PRODUCT) {
+                throw new IllegalArgumentException("上传文件与导入类型不匹配");
+            }
+            if (content == null || content.length == 0) {
+                throw new IllegalArgumentException("上传文件为空");
+            }
+            String name = candidate.path().getFileName().toString();
+            String sourceReference = "database://workspace-upload/" + name;
+            String sha256 = processor.importFingerprint(candidate.fileType(), fingerprint.sha256(content));
+            ImportFile file = new ImportFile(
+                    batch,
+                    candidate.fileType(),
+                    candidate.reportKind(),
+                    name,
+                    sourceReference,
+                    sha256,
+                    content.length,
+                    LocalDateTime.now(),
+                    candidate.reportDate(),
+                    candidate.snapshotAt()
+            );
+            fileRepository.saveAndFlush(file);
+            savedFiles.add(file);
+            fileIds.add(file.getId());
+            sourceReferences.add(sourceReference);
+        }
+
+        List<FileResult> results = new ArrayList<>(candidates.size());
+        int imported = 0;
+        int failed = 0;
+        try {
+            DocumentImportTool.ImportOutcome processed =
+                    processor.processUploadedProducts(fileIds, contents, sourceReferences);
+            imported = candidates.size();
+            for (int i = 0; i < candidates.size(); i++) {
+                SourceFileCandidate candidate = candidates.get(i);
+                results.add(FileResult.imported(
+                        candidate.path(),
+                        candidateLabel(candidate),
+                        i == 0 ? processed.sourceRows() : 0,
+                        i == 0 ? processed.importedRows() : 0
+                ));
+            }
+        } catch (Exception exception) {
+            failed = candidates.size();
+            String errorMessage = rootMessage(exception);
+            log.error("Memory multi-file product upload import failed for {} files", candidates.size(), exception);
+            for (int i = 0; i < savedFiles.size(); i++) {
+                ImportFile savedFile = savedFiles.get(i);
+                ImportFile failedFile = fileRepository.findById(savedFile.getId()).orElse(savedFile);
+                failedFile.failed(sourceReferences.get(i), errorMessage);
+                fileRepository.save(failedFile);
+                results.add(FileResult.failed(
+                        candidates.get(i).path(),
+                        candidateLabel(candidates.get(i)),
+                        errorMessage
+                ));
+            }
+        }
+        String message = "发现 %d 个文件，导入 %d，跳过 0，失败 %d"
+                .formatted(candidates.size(), imported, failed);
+        batch.complete(candidates.size(), imported, 0, failed, message);
         batchRepository.save(batch);
         return new ImportRunResult(batch.getId(), batch.getStatus().name(), message, results);
     }
@@ -167,14 +257,29 @@ public class ImportService {
             String status,
             int sourceRows,
             int importedRows,
-            String message
+            String message,
+            ReturnImportSummary returnSummary
     ) {
         static FileResult imported(Path path, String type, int sourceRows, int importedRows) {
-            return new FileResult(path.toString(), type, "IMPORTED", sourceRows, importedRows, null);
+            return imported(path, type, sourceRows, importedRows, null);
+        }
+
+        static FileResult imported(
+                Path path,
+                String type,
+                int sourceRows,
+                int importedRows,
+                ReturnImportSummary returnSummary
+        ) {
+            return new FileResult(path.toString(), type, "IMPORTED", sourceRows, importedRows, null, returnSummary);
         }
 
         static FileResult skipped(Path path, String type) {
-            return new FileResult(path.toString(), type, "SKIPPED", 0, 0, "文件内容已导入");
+            return skipped(path, type, null);
+        }
+
+        static FileResult skipped(Path path, String type, ReturnImportSummary returnSummary) {
+            return new FileResult(path.toString(), type, "SKIPPED", 0, 0, "文件内容已导入", returnSummary);
         }
 
         static FileResult reused(Path path, String type) {
@@ -184,12 +289,13 @@ public class ImportService {
                     "REUSED",
                     0,
                     0,
-                    "已复用相同内容的代码解析结果"
+                    "已复用相同内容的代码解析结果",
+                    null
             );
         }
 
-        static FileResult failed(Path path, String type, String message) {
-            return new FileResult(path.toString(), type, "FAILED", 0, 0, message);
+        public static FileResult failed(Path path, String type, String message) {
+            return new FileResult(path.toString(), type, "FAILED", 0, 0, message, null);
         }
     }
 }

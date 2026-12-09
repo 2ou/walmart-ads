@@ -1,14 +1,51 @@
 package com.ai.walmartads.returns.application;
 
+import com.ai.walmartads.product.application.ProfitAssumptionRepository;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 
 import java.lang.reflect.RecordComponent;
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class ReturnAnalyticsServiceTest {
+
+    @Test
+    void reusesHistoricalQueriesAcrossSelectedMonthsUntilInvalidation() {
+        var jdbc = mock(NamedParameterJdbcTemplate.class);
+        var assumptions = mock(ProfitAssumptionRepository.class);
+        var service = new ReturnAnalyticsService(jdbc, assumptions);
+        when(jdbc.queryForMap(contains("as first_date"), any(SqlParameterSource.class))).thenReturn(Map.of(
+                "first_date", LocalDate.of(2026, 2, 1),
+                "latest_date", LocalDate.of(2026, 3, 31),
+                "latest_report_month", LocalDate.of(2026, 3, 1),
+                "report_start_month", LocalDate.of(2026, 2, 1),
+                "report_end_month", LocalDate.of(2026, 3, 1),
+                "report_months", "2026-02,2026-03"
+        ));
+
+        var latest = service.load(null);
+        assertThat(service.load("2026-03")).isSameAs(latest);
+        assertThat(service.load("2026-02").meta().selectedMonth()).isEqualTo("2026-02");
+        verify(jdbc).queryForMap(contains("as first_date"), any(SqlParameterSource.class));
+        verify(jdbc).queryForList(contains("parent_months as"), any(SqlParameterSource.class));
+
+        service.invalidate();
+        assertThat(service.load(null)).isNotSameAs(latest);
+        verify(jdbc, times(2)).queryForMap(contains("as first_date"), any(SqlParameterSource.class));
+        verify(jdbc, times(2)).queryForList(contains("parent_months as"), any(SqlParameterSource.class));
+    }
 
     @Test
     void aggregatesDirectTotalsForTheImportedReportRange() {

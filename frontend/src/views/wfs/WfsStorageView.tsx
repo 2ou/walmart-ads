@@ -3,6 +3,7 @@ import { ConfigProvider, Input, InputNumber, Select } from 'antd';
 import type { TableProps } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import {
+  ApplePeriodSelect,
   FileUploadDropzone,
   HeroButton,
   HeroChip,
@@ -399,7 +400,7 @@ export const WfsStorageView: React.FC = () => {
     <>
       <div className="wb-filter-field">
         <label className="wb-filter-field-label" htmlFor="wfs-storage-period">报表周期</label>
-        <Select
+        <ApplePeriodSelect
           id="wfs-storage-period"
           value={draftFilters.period}
           options={periodOptions}

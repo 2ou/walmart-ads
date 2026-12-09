@@ -45,35 +45,58 @@ public class ProductImportPreviewService {
     }
 
     public Preview preview(String fileName, byte[] content) throws IOException {
-        if (content == null || content.length == 0) {
-            throw new IllegalArgumentException("上传文件为空");
+        return preview(List.of(new UploadWorkbook(fileName, content)));
+    }
+
+    public Preview preview(List<UploadWorkbook> uploads) throws IOException {
+        if (uploads == null || uploads.isEmpty()) {
+            throw new IllegalArgumentException("请选择产品上传表");
         }
         cleanupExpired();
         long workspaceId = WorkspaceContext.requireId();
         LocalDateTime now = LocalDateTime.now();
-        ImportFile previewFile = new ImportFile(
-                new ImportBatch("memory://product-preview"),
-                ImportFileType.PRODUCT,
-                null,
-                fileName,
-                "memory://product-preview/" + fileName,
-                "0".repeat(64),
-                content.length,
-                now,
-                null,
-                null
-        );
-        ParsedRows<ProductRecord> parsed = productParser.parse(content, previewFile);
-        ProductImportPlanner.Plan plan = planner.plan(parsed);
+        ImportBatch previewBatch = new ImportBatch("memory://product-preview");
+        int totalSourceRows = 0;
+        List<ProductRecord> allRecords = new ArrayList<>();
+        List<UploadWorkbook> clonedUploads = new ArrayList<>(uploads.size());
+        for (UploadWorkbook upload : uploads) {
+            if (upload == null || upload.content() == null || upload.content().length == 0) {
+                throw new IllegalArgumentException("上传文件为空");
+            }
+            String safeName = upload.fileName() == null || upload.fileName().isBlank()
+                    ? "products-upload.xlsx"
+                    : upload.fileName();
+            byte[] cloned = upload.content().clone();
+            ImportFile previewFile = new ImportFile(
+                    previewBatch,
+                    ImportFileType.PRODUCT,
+                    null,
+                    safeName,
+                    "memory://product-preview/" + safeName,
+                    "0".repeat(64),
+                    cloned.length,
+                    now,
+                    null,
+                    null
+            );
+            ParsedRows<ProductRecord> parsed = productParser.parse(cloned, previewFile);
+            totalSourceRows += parsed.sourceRowCount();
+            allRecords.addAll(parsed.rows());
+            clonedUploads.add(new UploadWorkbook(safeName, cloned));
+        }
+        String displayFileName = clonedUploads.size() == 1
+                ? clonedUploads.getFirst().fileName()
+                : clonedUploads.getFirst().fileName() + " 等 " + clonedUploads.size() + " 个文件";
+        ProductImportPlanner.Plan plan = planner.plan(new ParsedRows<>(totalSourceRows, allRecords));
         LocalDateTime expiresAt = now.plus(PREVIEW_TTL);
         String token = null;
         boolean canConfirm = plan.conflicts().isEmpty() && plan.uniqueSkuCount() > 0;
         if (canConfirm) {
             token = UUID.randomUUID().toString();
-            drafts.put(token, new Draft(workspaceId, fileName, content.clone(), now,
+            drafts.put(token, new Draft(workspaceId, displayFileName, List.copyOf(clonedUploads), now,
                     expiresAt, plan.baselineFingerprint()));
         }
-        return toPreview(token, fileName, expiresAt, canConfirm, plan);
+        return toPreview(token, displayFileName, expiresAt, canConfirm, plan);
     }
 
     public ConfirmResult confirm(String token) throws IOException {
@@ -95,11 +118,24 @@ public class ProductImportPreviewService {
                 drafts.remove(token);
                 throw new IllegalStateException("产品库在预览后已发生变化，请重新上传并确认最新差异");
             }
-            SourceFileCandidate candidate = candidateFactory.create(
-                    draft.fileName(), ImportSource.PRODUCT, draft.createdAt());
             try {
-                ImportService.ImportRunResult result = importService.importUploaded(
-                        candidate, ImportSource.PRODUCT, draft.content());
+                ImportService.ImportRunResult result;
+                if (draft.uploads().size() == 1) {
+                    UploadWorkbook single = draft.uploads().getFirst();
+                    SourceFileCandidate candidate = candidateFactory.create(
+                            single.fileName(), ImportSource.PRODUCT, draft.createdAt());
+                    result = importService.importUploaded(
+                            candidate, ImportSource.PRODUCT, single.content());
+                } else {
+                    List<SourceFileCandidate> candidates = new ArrayList<>(draft.uploads().size());
+                    List<byte[]> contents = new ArrayList<>(draft.uploads().size());
+                    for (UploadWorkbook upload : draft.uploads()) {
+                        candidates.add(candidateFactory.create(
+                                upload.fileName(), ImportSource.PRODUCT, draft.createdAt()));
+                        contents.add(upload.content());
+                    }
+                    result = importService.importUploadedProducts(candidates, contents);
+                }
                 if ("FAILED".equals(result.status())) {
                     throw new IllegalStateException(result.message());
                 }
@@ -165,10 +201,12 @@ public class ProductImportPreviewService {
                 .forEach(drafts::remove);
     }
 
+    public record UploadWorkbook(String fileName, byte[] content) { }
+
     private record Draft(
             long workspaceId,
             String fileName,
-            byte[] content,
+            List<UploadWorkbook> uploads,
             LocalDateTime createdAt,
             LocalDateTime expiresAt,
             String baselineFingerprint

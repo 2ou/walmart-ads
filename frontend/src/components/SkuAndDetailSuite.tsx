@@ -35,6 +35,7 @@ export const SkuLinkTag: React.FC<SkuLinkTagProps> = ({
   unmatchedParentLabel = '未匹配款号',
 }) => {
   const cleanParent = parentSku ? String(parentSku).trim() : '';
+  const sameSkuAndParent = Boolean(sku && cleanParent && String(sku).trim() === cleanParent);
   const hasJumpableParent = Boolean(
     cleanParent && cleanParent !== unmatchedParentLabel && cleanParent !== '—',
   );
@@ -47,9 +48,11 @@ export const SkuLinkTag: React.FC<SkuLinkTagProps> = ({
 
   return (
     <div>
-      <span className="wb-cell-primary wb-mono" title={sku || undefined}>
-        {sku || unmatchedSkuLabel}
-      </span>
+      {sameSkuAndParent ? null : (
+        <span className="wb-cell-primary wb-mono" title={sku || undefined}>
+          {sku || unmatchedSkuLabel}
+        </span>
+      )}
       {hasJumpableParent ? (
         <Dropdown>
           <DropdownTrigger>

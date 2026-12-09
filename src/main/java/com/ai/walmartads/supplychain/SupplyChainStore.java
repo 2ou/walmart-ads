@@ -69,6 +69,13 @@ public class SupplyChainStore {
             long durationMs,
             String errorMessage
     ) {
+        finishRun(runId, status, orderCount, productionCount, deliverySheetCount, deliveryDetailCount,
+                logisticsCount, durationMs, errorMessage, 0, 0);
+    }
+
+    public void finishRun(long runId, String status, int orderCount, int productionCount, int deliverySheetCount,
+                          int deliveryDetailCount, int logisticsCount, long durationMs, String errorMessage,
+                          int otherWorkspacesFiltered, int unresolvedFiltered) {
         jdbc.update("""
                 update wm_ads_supply_chain_sync_log
                    set finished_at = :finishedAt,
@@ -78,6 +85,8 @@ public class SupplyChainStore {
                        delivery_sheet_count = :deliverySheetCount,
                        delivery_detail_count = :deliveryDetailCount,
                        logistics_count = :logisticsCount,
+                       other_workspaces_filtered = :otherWorkspacesFiltered,
+                       unresolved_filtered = :unresolvedFiltered,
                        duration_ms = :durationMs,
                        error_message = :errorMessage
                  where id = :id
@@ -89,6 +98,8 @@ public class SupplyChainStore {
                 .addValue("deliverySheetCount", deliverySheetCount)
                 .addValue("deliveryDetailCount", deliveryDetailCount)
                 .addValue("logisticsCount", logisticsCount)
+                .addValue("otherWorkspacesFiltered", otherWorkspacesFiltered)
+                .addValue("unresolvedFiltered", unresolvedFiltered)
                 .addValue("durationMs", durationMs)
                 .addValue("errorMessage", errorMessage)
                 .addValue("id", runId));
@@ -126,6 +137,7 @@ public class SupplyChainStore {
                        delivery_sheet_count as deliverySheetCount,
                        delivery_detail_count as deliveryDetailCount,
                        logistics_count as logisticsCount,
+                       other_workspaces_filtered as otherWorkspacesFiltered, unresolved_filtered as unresolvedFiltered,
                        duration_ms as durationMs, error_message as errorMessage
                   from wm_ads_supply_chain_sync_log
                  where workspace_id=:workspaceId

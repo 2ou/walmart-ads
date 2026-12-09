@@ -41,6 +41,17 @@ public interface ImportFileRepository extends JpaRepository<ImportFile, Long> {
             String sha256
     );
 
+    Optional<ImportFile> findFirstByFileTypeAndReportDateAndActiveTrueAndIdNotOrderByIdDesc(
+            ImportFileType fileType,
+            LocalDate reportDate,
+            Long excludeId
+    );
+
+    Optional<ImportFile> findFirstByFileTypeAndReportDateAndActiveTrueOrderByIdDesc(
+            ImportFileType fileType,
+            LocalDate reportDate
+    );
+
     /** 取同报表月除 keepId 外所有历史版本的 id（含已停用的），用于整月快照替换时清理其明细行。 */
     @Query("""
             select file.id

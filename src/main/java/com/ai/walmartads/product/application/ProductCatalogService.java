@@ -42,6 +42,15 @@ public class ProductCatalogService {
     );
     private static final BigDecimal EXCHANGE_RATE = new BigDecimal("7");
     /**
+     * 删除款时的匹配表达式（配合 workspace_id 使用）。
+     * SKU 命名是「父款号-尺码」，故前缀匹配用「父款号-%」，同时兼顾不带后缀、直接用款号作 SKU 的历史行。
+     */
+    private static final String MATCH_PARENT_OR_SKU = "parent_sku = :parentSku or sku = :parentSku or sku like :skuLike";
+    private static final String MATCH_SKU = "sku = :parentSku or sku like :skuLike";
+    private static final String MATCH_PARENT = "parent_sku = :parentSku";
+    private static final String MATCH_STYLE = "style_no = :parentSku";
+    private static final String MATCH_STYLE_OR_SKU = "style_no = :parentSku or sku = :parentSku or sku like :skuLike";
+    /**
      * 产品库快照兜底有效期。指纹已覆盖全部数据源，此处仅为防御未纳入指纹的变更路径。
      */
     private static final long CATALOG_CACHE_TTL_NANOS = Duration.ofMinutes(5).toNanos();
@@ -130,6 +139,8 @@ public class ProductCatalogService {
                     select concat_ws('|',
                                (select coalesce(max(id), 0) from wm_ads_product_record),
                                (select count(*) from wm_ads_product_record where current_version = true),
+                               (select coalesce(sum(delivery_fee), 0) from wm_ads_product_record where current_version = true),
+                               (select count(delivery_fee) from wm_ads_product_record where current_version = true),
                                (select coalesce(max(id), 0) from wm_ads_import_file),
                                (select coalesce(sum(case when active then 1 else 0 end), 0) from wm_ads_import_file),
                                (select count(*) from wm_ads_sku_mapping),
@@ -152,6 +163,8 @@ public class ProductCatalogService {
                     select concat_ws('|',
                                (select coalesce(max(id), 0) from wm_ads_product_record),
                                (select count(*) from wm_ads_product_record where current_version = true),
+                               (select coalesce(sum(delivery_fee), 0) from wm_ads_product_record where current_version = true),
+                               (select count(delivery_fee) from wm_ads_product_record where current_version = true),
                                (select coalesce(max(id), 0) from wm_ads_import_file),
                                (select count(*) from wm_ads_sku_mapping),
                                (select coalesce(max(id), 0) from wm_ads_order_record),
@@ -242,7 +255,7 @@ public class ProductCatalogService {
         Map<String, BigDecimal> historyRates = refundRateService.ratesByParent();
         ParentLifecycleService.LifecycleView lifecycle = lifecycleService.viewFor(safeParentSku);
         SourceProduct representative = representative(rows);
-        BigDecimal effectiveDeliveryFee = representative.manualDeliveryFee() != null ? representative.manualDeliveryFee() : representative.deliveryFee();
+        BigDecimal effectiveDeliveryFee = representative.deliveryFee();
         ProfitView representativeProfit = computeProfit(representative, historyRates, profitCalculator, effectiveDeliveryFee);
         List<String> images = distinctStrings(rows.stream()
                 .flatMap(row -> {
@@ -373,6 +386,107 @@ public class ProductCatalogService {
             entity.setCreatedAt(LocalDateTime.now());
         }
         profitAssumptionRepository.save(entity);
+    }
+
+    /**
+     * 从产品库删除整款（父 SKU），并清理该款的经营数据。
+     *
+     * <p>删除范围：
+     * <ul>
+     *   <li>产品库：该款当前版本与历史版本的产品记录；</li>
+     *   <li>订单：订单明细与退货明细；</li>
+     *   <li>库存：库存快照、国内仓、在途货件、补货决策、需求预测、生产/供应链订单与发货明细；</li>
+     *   <li>广告：广告明细与按款汇总快照。</li>
+     * </ul>
+     *
+     * <p><b>不删除</b>：财务利润（Finance 利润报表、WFS Settlement / Storage 费用）、利润假设、
+     * 款级手工设置与生命周期标签，以及价格监控、运营记录、评价等非上述模块的数据。
+     *
+     * <p><b>注意</b>：产品库与订单/广告来自上传表与外部同步，之后再次导入或同步时，
+     * 该款可能重新出现。
+     */
+    @Transactional
+    public StyleDeletionResult deleteStyle(String parentSku) {
+        String safeParentSku = parentSku == null ? "" : parentSku.trim();
+        if (safeParentSku.isEmpty()) {
+            throw new IllegalArgumentException("父 SKU 不能为空。");
+        }
+        long workspaceId = WorkspaceContext.requireId();
+        // parent_sku 为空的历史记录按 SKU 前缀推导归款，故先取候选行，再在 Java 侧按同一规则归并。
+        List<Map<String, Object>> candidates = jdbc.queryForList("""
+                select sku, parent_sku
+                  from wm_ads_product_record
+                 where workspace_id = :workspaceId
+                   and (parent_sku = :parentSku or parent_sku is null or parent_sku = '')
+                """, new MapSqlParameterSource()
+                .addValue("workspaceId", workspaceId)
+                .addValue("parentSku", safeParentSku));
+        LinkedHashSet<String> skus = new LinkedHashSet<>();
+        for (Map<String, Object> row : candidates) {
+            String sku = text(row, "sku");
+            if (!present(sku)) {
+                continue;
+            }
+            String rowParentSku = text(row, "parent_sku");
+            String effectiveParentSku = present(rowParentSku) ? rowParentSku : parentSku(sku);
+            if (effectiveParentSku != null && safeParentSku.equalsIgnoreCase(effectiveParentSku.trim())) {
+                skus.add(sku);
+            }
+        }
+        if (skus.isEmpty()) {
+            throw new IllegalArgumentException("产品库中找不到父 SKU：" + safeParentSku);
+        }
+
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("workspaceId", workspaceId)
+                .addValue("parentSku", safeParentSku)
+                .addValue("skuLike", safeParentSku + "-%");
+        LinkedHashMap<String, Integer> deletedByModule = new LinkedHashMap<>();
+
+        int orderRows = deleteStyleRows("wm_ads_order_record", MATCH_PARENT_OR_SKU, params)
+                + deleteStyleRows("wm_ads_return_order", MATCH_PARENT_OR_SKU, params);
+        deletedByModule.put("订单与退货", orderRows);
+
+        int inventoryRows = deleteStyleRows("wm_ads_lx_inventory_snapshot", MATCH_PARENT_OR_SKU, params)
+                + deleteStyleRows("wm_ads_lx_domestic_inventory", MATCH_SKU, params)
+                + deleteStyleRows("wm_ads_domestic_inventory_snapshot", MATCH_SKU, params)
+                + deleteStyleRows("wm_ads_shipment_record", MATCH_PARENT_OR_SKU, params)
+                + deleteStyleRows("wm_ads_inventory_supply_plan", MATCH_SKU, params)
+                + deleteStyleRows("wm_ads_replenishment_decision", MATCH_PARENT, params)
+                + deleteStyleRows("wm_ads_demand_forecast", MATCH_SKU, params)
+                + deleteStyleRows("wm_ads_forecast_factor_daily_parent", MATCH_PARENT, params)
+                + deleteStyleRows("wm_ads_production_order", MATCH_STYLE_OR_SKU, params)
+                + deleteStyleRows("wm_ads_supply_production_order", MATCH_STYLE_OR_SKU, params)
+                + deleteStyleRows("wm_ads_supply_delivery_detail", MATCH_STYLE_OR_SKU, params)
+                + deleteStyleRows("wm_ads_supply_order", MATCH_STYLE, params);
+        deletedByModule.put("库存与供应", inventoryRows);
+
+        int adRows = deleteStyleRows("wm_ads_lx_ad_report_raw", MATCH_PARENT_OR_SKU, params)
+                + deleteStyleRows("wm_ads_dashboard_ad_sku_daily", MATCH_PARENT, params)
+                + deleteStyleRows("wm_ads_dashboard_ad_campaign_daily", MATCH_PARENT, params);
+        deletedByModule.put("广告", adRows);
+
+        int productRows = jdbc.update("""
+                delete from wm_ads_product_record
+                 where workspace_id = :workspaceId
+                   and sku in (:skus)
+                """, new MapSqlParameterSource()
+                .addValue("workspaceId", workspaceId)
+                .addValue("skus", skus));
+        deletedByModule.put("产品库", productRows);
+
+        int deletedRecords = deletedByModule.values().stream().mapToInt(Integer::intValue).sum();
+        invalidate();
+        return new StyleDeletionResult(safeParentSku, skus.size(), deletedRecords, deletedByModule);
+    }
+
+    /** 按款号/SKU 前缀删除某张表的该款数据；表名为代码内常量，不接受外部输入。 */
+    private int deleteStyleRows(String table, String matchExpression, MapSqlParameterSource params) {
+        return jdbc.update("""
+                delete from %s
+                 where workspace_id = :workspaceId
+                   and (%s)
+                """.formatted(table, matchExpression), params);
     }
 
     private static void validateCuttingYield(Integer cuttingYield) {
@@ -770,7 +884,7 @@ public class ProductCatalogService {
             ParentLifecycleService.LifecycleView lifecycle
     ) {
         SourceProduct representative = representative(rows);
-        ProfitView profitView = computeProfit(representative, historyRates, calculator, representative.manualDeliveryFee() != null ? representative.manualDeliveryFee() : representative.deliveryFee());
+        ProfitView profitView = computeProfit(representative, historyRates, calculator, representative.deliveryFee());
         LocalDateTime updatedAt = rows.stream()
                 .map(SourceProduct::sourceUpdatedAt)
                 .filter(value -> value != null)
@@ -837,7 +951,8 @@ public class ProductCatalogService {
                 updatedAt,
                 representative.price(),
                 strikethroughPrice,
-                representative.manualDeliveryFee() != null ? representative.manualDeliveryFee() : representative.deliveryFee(),
+                representative.deliveryFee(),
+                representative.deliveryFee(),
                 profitView.profit(),
                 profitView.margin(),
                 representative.manualRefundRate(),
@@ -937,8 +1052,12 @@ public class ProductCatalogService {
         put(attributes, "UPC", row.upc());
         put(attributes, "配送重量(LB)", row.shippingWeightLb() == null ? null : row.shippingWeightLb().toPlainString());
         put(attributes, "配送重量(KG)", row.shippingWeightKg() == null ? null : row.shippingWeightKg().toPlainString());
-        BigDecimal displayDeliveryFee = row.manualDeliveryFee() != null ? row.manualDeliveryFee() : row.deliveryFee();
-        put(attributes, "预估配送费", displayDeliveryFee == null ? null : "$" + displayDeliveryFee.toPlainString());
+        BigDecimal actualDeliveryFee = row.deliveryFee();
+        put(attributes, "实际配送费", actualDeliveryFee == null ? "未匹配"
+                : "$" + actualDeliveryFee.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
+        put(attributes, "配送费来源", actualDeliveryFee == null ? "未匹配 Settlement 实扣" : "WFS Settlement 实扣");
+        put(attributes, "手工配送费(仅记录，不参与测算)", row.manualDeliveryFee() == null ? null
+                : "$" + row.manualDeliveryFee().setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
         put(attributes, "采购成本(¥)", row.purchaseCost() == null ? null : row.purchaseCost().toPlainString());
         put(attributes, "头程(¥)", row.firstLeg() == null ? null : row.firstLeg().toPlainString());
         put(attributes, "销量", row.salesQty() == null ? null : row.salesQty().toPlainString());
@@ -1140,6 +1259,15 @@ public class ProductCatalogService {
     public record CatalogResult(String version, CatalogPayload payload) {
     }
 
+    /** 整款删除结果：父款号、删除的 SKU 数、删除的总记录数、各模块删除行数（订单 / 库存 / 广告 / 产品库）。 */
+    public record StyleDeletionResult(
+            String parentSku,
+            int deletedSkus,
+            int deletedRecords,
+            Map<String, Integer> deletedByModule
+    ) {
+    }
+
     private record CatalogSnapshot(String fingerprint, CatalogPayload payload, long expiresAtNanos) {
     }
 
@@ -1166,6 +1294,8 @@ public class ProductCatalogService {
             BigDecimal price,
             BigDecimal strikethroughPrice,
             BigDecimal deliveryFee,
+            /** Settlement 实扣单价；为空表示该 SKU 未匹配到实际配送费，产品库保持空白显示，不再使用手工兜底。 */
+            BigDecimal actualDeliveryFee,
             BigDecimal profit,
             BigDecimal margin,
             BigDecimal manualRefundRate,

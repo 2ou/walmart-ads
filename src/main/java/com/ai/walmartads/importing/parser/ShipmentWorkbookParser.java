@@ -80,6 +80,10 @@ public class ShipmentWorkbookParser {
                 String rowStatus = cellText(row, localStatus);
                 LocalDateTime rowCreatedAt = ImportValues.dateTime(row.getCell(createdAt));
                 if (rowShipmentNo != null) {
+                    if (!rowShipmentNo.equals(currentShipmentNo)) {
+                        currentStatus = null;
+                        currentCreatedAt = null;
+                    }
                     currentShipmentNo = rowShipmentNo;
                 }
                 if (rowStatus != null) {
@@ -90,11 +94,24 @@ public class ShipmentWorkbookParser {
                 }
 
                 String currentSku = cellText(row, sku);
-                if (currentShipmentNo == null || currentSku == null || currentStatus == null
-                        || !TRANSIT_STATUSES.contains(currentStatus)) {
+                if (currentSku == null) {
                     continue;
                 }
-                BigDecimal receiptDifference = ImportValues.decimal(cellText(row, difference)).max(BigDecimal.ZERO);
+                if (currentShipmentNo == null || currentStatus == null) {
+                    throw new IllegalArgumentException("WFS 货件表第 " + (rowIndex + 1)
+                            + " 行缺少货件号或状态，未替换原数据");
+                }
+                if (!TRANSIT_STATUSES.contains(currentStatus)) continue;
+                String rawDifference = cellText(row, difference);
+                BigDecimal receiptDifference;
+                try {
+                    receiptDifference = rawDifference == null && "已完成".equals(currentStatus)
+                            ? BigDecimal.ZERO
+                            : new BigDecimal(rawDifference == null ? "" : rawDifference.replace(",", "")).max(BigDecimal.ZERO);
+                } catch (NumberFormatException exception) {
+                    throw new IllegalArgumentException("WFS 货件表第 " + (rowIndex + 1)
+                            + " 行「申收差异」不是有效数量，未替换原数据", exception);
+                }
                 records.add(new ShipmentRecord(
                         importFile,
                         currentShipmentNo,

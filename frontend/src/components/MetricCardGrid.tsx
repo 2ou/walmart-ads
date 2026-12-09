@@ -36,7 +36,7 @@ export const MetricCardGrid: React.FC<MetricCardGridProps> = ({
   accentColor = '#0071e3',
 }) => {
   const gridStyle = {
-    gridTemplateColumns: `repeat(${Math.max(1, columns)}, minmax(0, 1fr))`,
+    '--wb-metric-columns': Math.max(1, columns),
     '--wb-accent': accentColor,
   } as React.CSSProperties;
 
@@ -69,11 +69,11 @@ export const MetricCardGrid: React.FC<MetricCardGridProps> = ({
             }${item.clickable ? ' is-clickable' : ''}${item.disabled ? ' is-disabled' : ''}`}
             {...(interactiveProps as Record<string, unknown>)}
           >
-            <CardBody className="p-4">
+            <CardBody className="wb-metric-card-body p-4">
               <span className="wb-metric-label">{item.label}</span>
               {item.loading ? (
-                <div style={{ marginTop: 10 }}>
-                  <Skeleton className="h-6 w-28 rounded-lg" />
+                <div className="wb-metric-loading" aria-hidden="true">
+                  <Skeleton className="wb-metric-skeleton h-6 rounded-lg" />
                 </div>
               ) : (
                 <strong

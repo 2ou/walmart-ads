@@ -2,7 +2,12 @@ import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { HeroUIProvider } from '@heroui/react';
 import { MotionConfig } from 'framer-motion';
+import { ConfigProvider } from 'antd';
+import zhCN from 'antd/locale/zh_CN';
+import { AppleDatePicker, ApplePeriodSelect } from './components';
 import { workbenchBridge } from './bridge/workbenchBridge';
+import type { WorkbenchDateFieldProps } from './bridge/workbenchBridge';
+import { getWorkbenchTheme } from './theme/workbenchTheme';
 import './workbench-ui.css';
 import {
   DashboardMetrics,
@@ -20,6 +25,7 @@ import {
 } from './views/dashboard/DashboardMetrics';
 import { WfsSettlementView } from './views/wfs/WfsSettlementView';
 import { WfsStorageView } from './views/wfs/WfsStorageView';
+import { WfsFeeDiagnosisView } from './views/wfs/WfsFeeDiagnosisView';
 import { triggerWfsLoad } from './views/wfs/wfsTypes';
 import { LingxingDataView, triggerLingxingLoad } from './views/lingxing/LingxingDataView';
 import { ProfitEstimateView } from './views/tools/ProfitEstimateView';
@@ -48,6 +54,7 @@ const renderDataCenterMetrics = createViewRenderer('dataCenterSummary');
 const renderReturnMetrics = createViewRenderer('returnMetricGrid');
 
 window.workbenchReactUI = {
+  mountLegacyDateField,
   updateDashboardMetrics: (metrics) => renderDashboardMetrics(<DashboardMetrics metrics={metrics} />),
   updateSalesMetrics: (metrics) => renderSalesMetrics(<SalesMetrics metrics={metrics} />),
   updateProductMetrics: (metrics) => renderProductMetrics(<ProductMetrics metrics={metrics} />),
@@ -65,32 +72,74 @@ window.workbenchReactUI = {
     renderDataCenterMetrics(<DataCenterMetrics metrics={metrics} />),
   updateReturnMetrics: (metrics) => renderReturnMetrics(<ReturnMetrics metrics={metrics} />),
   loadWfsView: (kind) => {
+    if (kind === 'settlement') mountView('wfs-settlement-root', <WfsSettlementView />);
+    else if (kind === 'storage') mountView('wfs-storage-root', <WfsStorageView />);
+    else mountView('wfs-fee-diagnosis-root', <WfsFeeDiagnosisView />);
     triggerWfsLoad(kind);
   },
   loadLingxingView: () => {
+    mountView('lingxing-root', <LingxingDataView />);
     triggerLingxingLoad();
   },
   loadSkuMatrixView: () => {
     triggerSkuMatrixLoad();
   },
   loadOperationsView: () => {
+    mountView('operations-root', <OperationsView />);
     triggerOperationsLoad();
   },
   loadRecentView: () => {
+    mountView('recent-root', <RecentSalesView />);
     triggerRecentLoad();
   },
   loadReputationView: () => {
+    mountView('reputation-root', <ReputationView />);
     triggerReputationLoad();
   },
   openReputationLowModal: () => {
+    mountView('reputation-root', <ReputationView />);
     triggerReputationLowModal();
   },
   loadAgentView: () => {
+    mountView('agent-root', <AdvertisingAgentView />);
     triggerAgentLoad();
   },
 };
 
 const rootCache = new WeakMap<HTMLElement, Root>();
+
+function mountLegacyDateField(container: HTMLElement, initialProps: WorkbenchDateFieldProps) {
+  const root = createRoot(container);
+  const theme = getWorkbenchTheme();
+  const update = ({ options, ...props }: WorkbenchDateFieldProps) => {
+    root.render(
+      <ConfigProvider locale={zhCN} theme={theme}>
+        {options ? (
+          <ApplePeriodSelect
+            id={props.id}
+            options={options}
+            value={props.value || undefined}
+            disabled={props.disabled || !options.some((option) => Boolean(option.value) && !option.disabled)}
+            aria-label={props.ariaLabel}
+            aria-labelledby={props.ariaLabelledBy}
+            aria-describedby={props.ariaDescribedBy}
+            aria-required={props.required}
+            aria-invalid={props.invalid}
+            status={props.invalid ? 'error' : undefined}
+            placeholder="暂无可选账期"
+            onChange={props.onChange}
+            onBlur={props.onBlur}
+            onOpenChange={props.onOpenChange}
+          />
+        ) : (
+          <AppleDatePicker {...props} />
+        )}
+      </ConfigProvider>,
+    );
+  };
+  update(initialProps);
+  return { update, unmount: () => root.unmount() };
+}
 
 function createViewRenderer(elementId: string): (node: React.ReactElement) => void {
   return (node) => {
@@ -110,6 +159,8 @@ function createViewRenderer(elementId: string): (node: React.ReactElement) => vo
 }
 
 function mountView(elementId: string, node: React.ReactElement): void {
+  const container = document.getElementById(elementId);
+  if (!container || rootCache.has(container)) return;
   createViewRenderer(elementId)(node);
 }
 
@@ -125,16 +176,10 @@ window.workbenchReactUI.updateSupplyChainMetrics(workbenchBridge.getSupplyChainM
 window.workbenchReactUI.updateForecastMetrics(workbenchBridge.getForecastMetrics());
 window.workbenchReactUI.updateDataCenterMetrics(workbenchBridge.getDataCenterMetrics());
 window.workbenchReactUI.updateReturnMetrics(workbenchBridge.getReturnMetrics());
-mountView('wfs-settlement-root', <WfsSettlementView />);
-mountView('wfs-storage-root', <WfsStorageView />);
-mountView('lingxing-root', <LingxingDataView />);
+window.dispatchEvent(new Event('workbench-date-controls-ready'));
 mountView('profit-estimate-root', <ProfitEstimateView />);
 mountView('box-convert-root', <BoxConvertView />);
 mountView('sku-root', <SkuMatrixView />);
-mountView('operations-root', <OperationsView />);
-mountView('recent-root', <RecentSalesView />);
-mountView('reputation-root', <ReputationView />);
-mountView('agent-root', <AdvertisingAgentView />);
 
 // The legacy shell may have selected a deep link before this module was ready.
 switch (workbenchBridge.getActiveView()) {
@@ -143,6 +188,9 @@ switch (workbenchBridge.getActiveView()) {
     break;
   case 'wfs-storage':
     window.workbenchReactUI.loadWfsView('storage');
+    break;
+  case 'wfs-fee-diagnosis':
+    window.workbenchReactUI.loadWfsView('fee-diagnosis');
     break;
   case 'lingxing':
     window.workbenchReactUI.loadLingxingView();

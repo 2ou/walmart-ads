@@ -132,7 +132,7 @@ function sourcePillHtml(tag, show) {
   let cls = "manual";
   if (tag.includes("缺失") || tag.includes("未齐")) cls = "missing";
   else if (tag.includes("预估") || tag.includes("推算") || tag.includes("部分")) cls = "est";
-  else if (tag.includes("领星") || tag.includes("实测") || tag.includes("实扣")) cls = tag.includes("WFS") ? "wfs" : "actual";
+  else if (tag.includes("领星") || tag.includes("实测") || tag.includes("实扣") || tag.includes("已同步订单")) cls = tag.includes("WFS") ? "wfs" : "actual";
   return `<span class="finance-src-pill ${cls}">${escapeHtml(tag)}</span>`;
 }
 
@@ -156,14 +156,26 @@ function wfsCoverage(coveredDays, totalDays, actualUsed) {
   return (coveredDays != null && coveredDays === totalDays && totalDays > 0) || actualUsed ? "实测" : "费率预估";
 }
 
+function financePeriodLabel(meta) {
+  return meta.selectedAllEstimate ? "未结账预估" : meta.selectedHasEstimate ? "含未结账预估" : "财务正式";
+}
+
+function pendingPeriodLabel(stage) {
+  return stage === "IN_PROGRESS_ESTIMATE" ? "未结账预估 · 进行中" : "未结账预估";
+}
+
 function basisText(value) {
   return ({
     FINANCE_HIST: "历史财务",
     PROFIT_ASSUMPTION: "手工采购/头程",
+    ASSUMPTION_FINANCE_FREIGHT: "产品库采购+财务头程",
     STORE_FALLBACK: "店铺均值",
     FINANCE_STORE_MIX: "款级 + 店铺历史",
+    ACTUAL_RETURN: "月度实退明细",
+    ACTUAL_PLUS_RATE: "实退+费率估算",
     MANUAL: "手工退款率",
     MANUAL_FALLBACK: "手工退款率",
+    MANUAL_LOW_SAMPLE: "手工退款率(低样本)",
     SYSTEM: "系统退款率",
     CUMULATIVE: "系统累计退款率",
     ITEM_PROMOTION: "已确认活动佣金",
@@ -172,6 +184,53 @@ function basisText(value) {
     NO_SALES: "无销量",
     SKU_ASSUMPTION: "工作台设定",
   })[value] || "";
+}
+
+const WEEKDAYS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+function parseIsoUtc(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || "").trim());
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function formatIsoUtc(utcMs) {
+  const d = new Date(utcMs);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function shiftIsoDate(iso, deltaDays) {
+  const ms = parseIsoUtc(iso);
+  if (ms == null) return "";
+  return formatIsoUtc(ms + deltaDays * 86400000);
+}
+
+function todayIsoLocal() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function weekdayZh(iso) {
+  const ms = parseIsoUtc(iso);
+  if (ms == null) return "";
+  return WEEKDAYS_ZH[new Date(ms).getUTCDay()];
+}
+
+function diffIsoDaysInclusive(startIso, endIso) {
+  const s = parseIsoUtc(startIso);
+  const e = parseIsoUtc(endIso);
+  if (s == null || e == null) return 0;
+  return Math.round((e - s) / 86400000) + 1;
+}
+
+function setDateFieldValue(input, value) {
+  if (!input) return;
+  const v = value || "";
+  input.value = v;
+  input.setAttribute("value", v);
 }
 
 function parseCommissionRules(text) {
@@ -196,9 +255,14 @@ function parseCommissionRules(text) {
 
 export function createFinanceView({ notify = () => {}, openInventory } = {}) {
   const state = {
+    viewMode: "period", // "period" | "custom"
     data: null,
+    customData: null,
     overviewRequest: null,
+    customRequest: null,
     drawerRequest: null,
+    drawerDetail: null,
+    clearanceSaving: false,
     appliedEstimateParams: null,
     promotionRules: null,
     pendingPromotionRules: [],
@@ -211,9 +275,16 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     overrideExchangeRate: null,
     overrideOffsiteFeeCny: null,
     activePreset: "latest",
+    customPreset: "30d",
+    customRangeStart: null,
+    customRangeEnd: null,
+    customOnlySettledAd: true,
+    customPreferManualRefund: true,
+    customFx: null,
+    customOffsite: null,
     chartMode: "all", // "all" | "range"
     profitFilter: "all", // "all" | "profit" | "loss"
-    hideClearance: false,
+    hideClearance: true,
     categoryFilter: "",
     seasonFilter: "",
     statusFilter: "",
@@ -224,6 +295,18 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
   };
 
   const el = (id) => document.getElementById(id);
+
+  function activePayload() {
+    return state.viewMode === "custom" ? state.customData : state.data;
+  }
+
+  function reloadActiveView() {
+    if (state.viewMode === "custom") {
+      loadCustomRange();
+    } else {
+      loadRange(state.startMonth, state.endMonth);
+    }
+  }
 
   function clearEstimateOverrides() {
     state.customStartDate = null;
@@ -253,6 +336,85 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
   function bindEventsOnce() {
     if (state.initialized) return;
     state.initialized = true;
+
+    el("financeViewMode")?.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-fin-mode]");
+      if (!btn) return;
+      setViewMode(btn.dataset.finMode);
+    });
+
+    el("financeCustomPresets")?.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-custom-preset]");
+      if (!btn) return;
+      applyCustomPreset(btn.dataset.customPreset);
+    });
+
+    const customForm = el("financeCustomControls");
+    customForm?.addEventListener("input", (event) => {
+      showValidationMessage(el("financeCustomEndDate"), el("financeCustomStatus"));
+      if (event.target?.id === "financeCustomStartDate" || event.target?.id === "financeCustomEndDate") {
+        state.customPreset = "manual";
+        updateCustomPresetButtons();
+      }
+    });
+    customForm?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const startInput = el("financeCustomStartDate");
+      const endInput = el("financeCustomEndDate");
+      const statusEl = el("financeCustomStatus");
+      const startVal = startInput?.value || "";
+      const endVal = endInput?.value || "";
+      if (!startVal || !endVal) {
+        showValidationMessage(endInput, statusEl, "请选择完整的开始与结束日期");
+        endInput?.reportValidity();
+        return;
+      }
+      if (endVal < startVal) {
+        showValidationMessage(endInput, statusEl, "结束日期不能早于开始日期");
+        endInput?.reportValidity();
+        return;
+      }
+      if (diffIsoDaysInclusive(startVal, endVal) > 366) {
+        showValidationMessage(endInput, statusEl, "自定义时间跨度最多支持 366 天");
+        endInput?.reportValidity();
+        return;
+      }
+      state.customRangeStart = startVal;
+      state.customRangeEnd = endVal;
+      state.customOnlySettledAd = Boolean(el("financeCustomOnlySettledAd")?.checked);
+      state.customPreferManualRefund = Boolean(el("financeCustomPreferManualRefund")?.checked);
+      const fxVal = el("financeCustomFx")?.value?.trim();
+      state.customFx = fxVal ? fxVal : null;
+      const offsiteVal = el("financeCustomOffsite")?.value?.trim();
+      state.customOffsite = offsiteVal !== "" && offsiteVal != null ? offsiteVal : null;
+      loadCustomRange();
+    });
+
+    el("financeCustomReset")?.addEventListener("click", () => {
+      state.customPreset = "30d";
+      state.customRangeStart = null;
+      state.customRangeEnd = null;
+      state.customOnlySettledAd = true;
+      state.customPreferManualRefund = true;
+      state.customFx = null;
+      state.customOffsite = null;
+      showValidationMessage(el("financeCustomEndDate"), el("financeCustomStatus"));
+      loadCustomRange();
+    });
+
+    el("financeCustomOnlySettledAd")?.addEventListener("change", (event) => {
+      state.customOnlySettledAd = event.target.checked;
+      if (state.customPreset && state.customPreset !== "manual" && state.customPreset !== "lastMonth") {
+        applyCustomPreset(state.customPreset);
+      } else {
+        loadCustomRange();
+      }
+    });
+
+    el("financeCustomPreferManualRefund")?.addEventListener("change", (event) => {
+      state.customPreferManualRefund = event.target.checked;
+      loadCustomRange();
+    });
 
     el("financeIncludeEstimate")?.addEventListener("change", (event) => {
       state.includeEstimate = event.target.checked;
@@ -380,6 +542,13 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
 
     const drawer = el("financeStyleDrawer");
     drawer?.addEventListener("click", (event) => {
+      const clearanceTrigger = event.target.closest("[data-finance-clearance]");
+      if (clearanceTrigger) {
+        event.preventDefault();
+        toggleStyleClearance(state.drawerDetail?.parentSku,
+          clearanceTrigger.dataset.financeClearance === "true");
+        return;
+      }
       const inventoryTrigger = event.target.closest("[data-finance-inventory]");
       if (inventoryTrigger && openInventory) {
         drawer.close();
@@ -463,7 +632,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
         clearPreview();
         renderPromotionRules();
         status.textContent = `已保存 ${intText(rules.length)} 条，正在按规则重算预估。`;
-        loadRange(state.startMonth, state.endMonth);
+        reloadActiveView();
       } catch (error) {
         status.textContent = error.message;
       } finally {
@@ -494,7 +663,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
         state.promotionRules = await fetchJson(`/commission-rules/${encodeURIComponent(rule.id)}`, { method: "DELETE" });
         renderPromotionRules();
         status.textContent = "已删除规则，正在重算预估。";
-        loadRange(state.startMonth, state.endMonth);
+        reloadActiveView();
       } catch (error) {
         status.textContent = error.message;
         trigger.disabled = false;
@@ -566,6 +735,177 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     loadRange(start, end);
   }
 
+  function setViewMode(mode) {
+    const next = mode === "custom" ? "custom" : "period";
+    if (state.viewMode === next) return;
+    state.viewMode = next;
+    syncViewModeChrome();
+    if (next === "custom") {
+      if (!state.customData) {
+        loadCustomRange();
+      } else {
+        renderAll();
+      }
+    } else if (!state.data) {
+      loadRange(state.startMonth, state.endMonth);
+    } else {
+      renderAll();
+    }
+  }
+
+  function syncViewModeChrome() {
+    const isCustom = state.viewMode === "custom";
+    el("financeViewMode")?.querySelectorAll("[data-fin-mode]").forEach((btn) => {
+      const active = btn.dataset.finMode === state.viewMode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+    const titleEl = el("financeRangeTitle");
+    if (titleEl) titleEl.textContent = isCustom ? "自定义时间利润" : "财务账期";
+    const incWrap = el("financeIncludeEstimateWrap");
+    if (incWrap) incWrap.hidden = isCustom;
+    const periodControls = el("financePeriodControls");
+    if (periodControls) periodControls.hidden = isCustom;
+    const customControls = el("financeCustomControls");
+    if (customControls) customControls.hidden = !isCustom;
+    const chartMode = el("financeChartMode");
+    if (chartMode) chartMode.hidden = isCustom;
+
+    const trendTitle = el("financeTrendTitle");
+    if (trendTitle) trendTitle.textContent = isCustom ? "每日营收与毛利趋势" : "账号月度营收与毛利趋势";
+    const trendSub = el("financeTrendSub");
+    if (trendSub) {
+      trendSub.textContent = isCustom
+        ? "悬停或使用方向键查看单日订单、广告、WFS 与毛利明细。"
+        : "选择图中月份可切换账期。";
+    }
+    const trendLegend = el("financeTrendLegend");
+    if (trendLegend) {
+      trendLegend.innerHTML = isCustom
+        ? `
+          <span class="finance-legend-item"><span class="finance-legend-swatch rev"></span>营收(¥)</span>
+          <span class="finance-legend-item"><span class="finance-legend-swatch pos"></span>盈利</span>
+          <span class="finance-legend-item"><span class="finance-legend-swatch neg"></span>亏损</span>
+          <span class="finance-legend-item"><span class="finance-legend-swatch line"></span>利润率</span>
+          <span class="finance-legend-item"><span class="finance-legend-swatch unsettled"></span>广告未齐</span>
+        `
+        : `
+          <span class="finance-legend-item"><span class="finance-legend-swatch rev"></span>营收(¥)</span>
+          <span class="finance-legend-item"><span class="finance-legend-swatch pos"></span>盈利</span>
+          <span class="finance-legend-item"><span class="finance-legend-swatch neg"></span>亏损</span>
+          <span class="finance-legend-item"><span class="finance-legend-swatch est"></span>预估</span>
+          <span class="finance-legend-item"><span class="finance-legend-swatch line"></span>利润率</span>
+        `;
+    }
+    const trendFoot = el("financeTrendFoot");
+    if (trendFoot) {
+      trendFoot.innerHTML = isCustom
+        ? `
+          <span>按每日已同步订单、广告结算及 WFS 账单拆解，柱顶橙点表示当日广告未同步</span>
+          <span>自定义周期按交易日口径实时核算，不绑定沃尔玛 28 天回款账期</span>
+        `
+        : `
+          <span>空心圆点表示只有店铺汇总，斜纹柱为未结账预估</span>
+          <span>月份为沃尔玛回款账期标签，自然月对比请按交易日期筛选</span>
+        `;
+    }
+  }
+
+  function customAnchorDate() {
+    const meta = state.customData?.meta;
+    const latestOrder = meta?.latestOrderDate || state.data?.meta?.estimateContext?.latestOrderDate;
+    const latestAd = meta?.latestAdDate || state.data?.meta?.estimateContext?.latestAdDate;
+    if (state.customOnlySettledAd && latestAd) {
+      if (latestOrder && latestOrder < latestAd) return latestOrder;
+      return latestAd;
+    }
+    return latestOrder || latestAd || todayIsoLocal();
+  }
+
+  function updateCustomPresetButtons() {
+    el("financeCustomPresets")?.querySelectorAll("[data-custom-preset]").forEach((btn) => {
+      const active = btn.dataset.customPreset === state.customPreset;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  function applyCustomPreset(preset) {
+    state.customPreset = preset;
+    const anchor = customAnchorDate();
+    let start = anchor;
+    let end = anchor;
+    if (preset === "7d") {
+      start = shiftIsoDate(anchor, -6);
+    } else if (preset === "14d") {
+      start = shiftIsoDate(anchor, -13);
+    } else if (preset === "30d") {
+      start = shiftIsoDate(anchor, -29);
+    } else if (preset === "60d") {
+      start = shiftIsoDate(anchor, -59);
+    } else if (preset === "thisMonth") {
+      start = `${anchor.slice(0, 7)}-01`;
+      end = anchor;
+    } else if (preset === "lastMonth") {
+      const [y, m] = anchor.split("-").map(Number);
+      const prevEndMs = Date.UTC(y, m - 1, 0);
+      const prevEndDate = new Date(prevEndMs);
+      start = `${prevEndDate.getUTCFullYear()}-${String(prevEndDate.getUTCMonth() + 1).padStart(2, "0")}-01`;
+      end = formatIsoUtc(prevEndMs);
+    }
+    state.customRangeStart = start;
+    state.customRangeEnd = end;
+    setDateFieldValue(el("financeCustomStartDate"), start);
+    setDateFieldValue(el("financeCustomEndDate"), end);
+    updateCustomPresetButtons();
+    loadCustomRange();
+  }
+
+  async function loadCustomRange() {
+    state.customRequest?.abort();
+    const request = new AbortController();
+    state.customRequest = request;
+
+    const params = new URLSearchParams({
+      onlySettledAdDays: String(state.customOnlySettledAd),
+      preferManualOnLowSample: String(state.customPreferManualRefund),
+    });
+    if (state.customRangeStart) params.set("startDate", state.customRangeStart);
+    if (state.customRangeEnd) params.set("endDate", state.customRangeEnd);
+    if (state.customFx) params.set("exchangeRate", state.customFx);
+    if (state.customOffsite != null && state.customOffsite !== "") {
+      params.set("offsiteFeeCny", state.customOffsite);
+    }
+
+    const scope = el("financeScopeMeta");
+    scope?.setAttribute("aria-busy", "true");
+    if (scope && !state.customData) scope.textContent = "正在按自定义时间核算利润…";
+
+    try {
+      const data = await fetchJson(`/custom-range?${params}`, { signal: request.signal });
+      if (request.signal.aborted) return;
+      state.customData = data;
+      if (data.meta?.requestedStartDate) state.customRangeStart = data.meta.requestedStartDate;
+      if (data.meta?.requestedEndDate) state.customRangeEnd = data.meta.requestedEndDate;
+      if (state.viewMode === "custom") {
+        renderAll();
+      }
+    } catch (error) {
+      if (!request.signal.aborted) {
+        const message = error.message || "加载自定义周期利润数据失败";
+        if (scope && !state.customData) scope.textContent = message;
+        const statusEl = el("financeCustomStatus");
+        if (statusEl) statusEl.textContent = message;
+        notify(message);
+      }
+    } finally {
+      if (state.customRequest === request) {
+        state.customRequest = null;
+        scope?.removeAttribute("aria-busy");
+      }
+    }
+  }
+
   async function loadRange(startMonth, endMonth) {
     state.overviewRequest?.abort();
     const request = new AbortController();
@@ -585,7 +925,9 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
       state.appliedEstimateParams = estimateParams;
       state.startMonth = data.meta?.selectedStartMonth || null;
       state.endMonth = data.meta?.selectedEndMonth || null;
-      renderAll();
+      if (state.viewMode === "period") {
+        renderAll();
+      }
     } catch (error) {
       if (!request.signal.aborted) {
         const message = error.message || "加载财务利润数据失败";
@@ -601,6 +943,11 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
   }
 
   function renderAll() {
+    syncViewModeChrome();
+    if (state.viewMode === "custom") {
+      renderCustomAll();
+      return;
+    }
     const data = state.data;
     if (!data || !data.meta || !data.meta.availableMonths?.length) {
       renderEmptyView();
@@ -616,17 +963,442 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     updatePageMetaText();
   }
 
-  function updatePageMetaText() {
-    const meta = state.data?.meta;
-    const pageMeta = document.getElementById("pageMeta");
-    if (!meta || !pageMeta) return;
-    if (document.getElementById("view-finance")?.classList.contains("active")) {
-      const tag = meta.selectedAllEstimate ? "实时预估口径" : (meta.selectedHasEstimate ? "财务正式 + 实时预估" : "财务正式口径");
-      const rangeText = meta.selectedStartMonth === meta.selectedEndMonth
-        ? `账期 ${meta.selectedStartMonth}${meta.selectedSettlementPeriod ? `（${meta.selectedSettlementPeriod}）` : ""}`
-        : `账期 ${meta.selectedStartMonth} 至 ${meta.selectedEndMonth}（共 ${meta.selectedMonthCount} 期）`;
-      pageMeta.textContent = `${meta.accountCode} · ${tag} · ${rangeText}`;
+  function renderCustomAll() {
+    const data = state.customData;
+    if (!data || !data.meta) {
+      renderEmptyCustomView("正在加载自定义周期数据…");
+      return;
     }
+    renderCustomToolbar();
+    renderCustomSummaryBar();
+    if (!data.kpi) {
+      renderEmptyCustomView(data.meta.emptyReason || "所选时间区间暂无可核算数据");
+      updatePageMetaText();
+      return;
+    }
+    renderCustomKpis();
+    renderDailyTrendChart();
+    renderBreakdown();
+    renderFilterOptions();
+    renderStyleTable();
+    updatePageMetaText();
+  }
+
+  function renderEmptyCustomView(reason) {
+    const kpiGrid = el("financeKpiGrid");
+    if (kpiGrid) {
+      kpiGrid.innerHTML = `<div class="finance-empty" style="grid-column:1/-1"><strong>暂无可核算数据</strong>${escapeHtml(reason)}</div>`;
+    }
+    if (el("financeTrendChart")) el("financeTrendChart").innerHTML = `<div class="finance-empty">${escapeHtml(reason)}</div>`;
+    if (el("financeBreakdownBody")) el("financeBreakdownBody").innerHTML = `<div class="finance-empty">暂无损益结构数据</div>`;
+    if (el("financeStyleBody")) el("financeStyleBody").innerHTML = `<tr><td colspan="13" class="finance-empty">暂无款号利润明细</td></tr>`;
+    if (el("financeStyleFoot")) el("financeStyleFoot").replaceChildren();
+    if (el("financeStyleBadges")) el("financeStyleBadges").replaceChildren();
+    if (el("financeMissingNotice")) el("financeMissingNotice").hidden = true;
+  }
+
+  function renderCustomToolbar() {
+    const { meta } = state.customData;
+    const accountBadge = el("financeAccountBadge");
+    if (accountBadge) accountBadge.textContent = [meta.accountCode, meta.companyName].filter(Boolean).join(" · ");
+
+    const scopeEl = el("financeScopeMeta");
+    if (scopeEl) {
+      if (meta.effectiveStartDate && meta.effectiveEndDate) {
+        const rangeText = meta.effectiveStartDate === meta.effectiveEndDate
+          ? `<strong>${escapeHtml(meta.effectiveStartDate)}</strong>（1 天）`
+          : `<strong>${escapeHtml(meta.effectiveStartDate)} 至 ${escapeHtml(meta.effectiveEndDate)}</strong> · 共 ${meta.effectiveDays} 天`;
+        const excl = meta.excludedUnsettledAdDays > 0
+          ? ` · 已排除 ${meta.excludedUnsettledAdDays} 天未结算广告日`
+          : "";
+        scopeEl.innerHTML = `<span class="finance-tag est">自定义周期</span> ${rangeText} · 汇率 <span class="mono">${num(meta.exchangeRateUsed).toFixed(4)}</span>${excl}`;
+      } else {
+        scopeEl.innerHTML = `<span class="finance-tag est">自定义周期</span> ${escapeHtml(meta.emptyReason || "请选择起止日期")}`;
+      }
+    }
+
+    setDateFieldValue(el("financeCustomStartDate"), meta.requestedStartDate || state.customRangeStart || "");
+    setDateFieldValue(el("financeCustomEndDate"), meta.requestedEndDate || state.customRangeEnd || "");
+    const onlyAdEl = el("financeCustomOnlySettledAd");
+    if (onlyAdEl) onlyAdEl.checked = Boolean(meta.onlySettledAdDays);
+    const lowSampleEl = el("financeCustomPreferManualRefund");
+    if (lowSampleEl) lowSampleEl.checked = Boolean(meta.preferManualOnLowSample);
+    const fxEl = el("financeCustomFx");
+    if (fxEl && document.activeElement !== fxEl) {
+      fxEl.value = meta.exchangeRateUsed != null ? num(meta.exchangeRateUsed).toFixed(4) : "";
+    }
+    const offEl = el("financeCustomOffsite");
+    if (offEl && document.activeElement !== offEl) {
+      offEl.value = meta.offsiteFeeCnyUsed != null ? num(meta.offsiteFeeCnyUsed).toFixed(2) : "0.00";
+    }
+    const statusEl = el("financeCustomStatus");
+    if (statusEl) statusEl.textContent = "";
+    updateCustomPresetButtons();
+  }
+
+  function renderCustomSummaryBar() {
+    const bar = el("financeEstimateBar");
+    const meta = state.customData?.meta;
+    if (!bar || !meta) return;
+    bar.hidden = false;
+
+    const calRange = meta.calibrationMonths?.length
+      ? `${meta.calibrationMonths[0]}~${meta.calibrationMonths[meta.calibrationMonths.length - 1]}`
+      : "工作台参数";
+
+    const effDays = meta.effectiveDays || 0;
+    const adStatus = observedCoverage(meta.latestAdDate, meta.effectiveStartDate, meta.effectiveEndDate, meta.adCoveredDays, effDays);
+    const orderStatus = observedCoverage(meta.latestOrderDate, meta.effectiveStartDate, meta.effectiveEndDate);
+    const coverageItems = effDays > 0
+      ? [
+          dataCoverage("订单", orderStatus, meta.latestOrderDate),
+          dataCoverage("广告", adStatus, meta.latestAdDate, false, meta.adCoveredDays, effDays),
+          dataCoverage("WFS 配送", wfsCoverage(meta.wfsCoveredDays, effDays, meta.wfsActualUsed),
+            meta.wfsCoveredThrough, true, meta.wfsCoveredDays, effDays),
+          dataCoverage("WFS 仓储", wfsCoverage(meta.storageCoveredDays, effDays, meta.storageActualUsed),
+            meta.storageCoveredThrough, true, meta.storageCoveredDays, effDays),
+          dataCoverage("月度退款", wfsCoverage(meta.returnCoveredDays, effDays, meta.returnActualUsed),
+            meta.returnCoveredThrough, true, meta.returnCoveredDays, effDays),
+        ].join("")
+      : [
+          dataCoverage("订单", meta.latestOrderDate ? "实测" : "缺数据", meta.latestOrderDate),
+          dataCoverage("广告", meta.latestAdDate ? "实测" : "缺数据", meta.latestAdDate),
+        ].join("");
+
+    const notes = [];
+    if (meta.excludedUnsettledAdDays > 0) {
+      notes.push(`请求结束日 ${meta.requestedEndDate} 晚于最近广告结算日 ${meta.latestAdDate}，已自动排除 ${meta.excludedUnsettledAdDays} 天无广告结算日期（实际统计至 ${meta.effectiveEndDate}）。`);
+    }
+    if (meta.preferManualOnLowSample && meta.lowSampleFallbackSkuCount > 0) {
+      notes.push(`已启用低样本保护：共 ${meta.lowSampleFallbackSkuCount} 个款号因系统累计销量不足 ${meta.minRefundSoldSample} 件，已自动采用手工退款率。`);
+    }
+    if (effDays > 0 && meta.adCoveredDays < effDays) {
+      notes.push(`所选周期内有 ${effDays - meta.adCoveredDays} 天缺少广告记录，对应日期利润可能偏高。`);
+    }
+    if (meta.refundCostRecoveryRate != null) {
+      if (num(meta.refundCostRecoveryRate) <= 0) {
+        notes.push("采购与头程按财务口径 100% 销量计提（不扣退货货本回收）；头程优先采用已结财务实结单价。");
+      } else {
+        notes.push(`使用已维护采购成本时，退款货本回收按 ${pct(meta.refundCostRecoveryRate, 0)} 计算。`);
+      }
+    }
+
+    const badgeText = effDays > 0
+      ? `自定义周期 · ${effDays} 天`
+      : "自定义周期 · 无有效日期";
+    const rangeDetail = effDays > 0
+      ? `统计区间 ${meta.effectiveStartDate} 至 ${meta.effectiveEndDate} · 费率校准 ${calRange}`
+      : `请求区间 ${meta.requestedStartDate || "—"} 至 ${meta.requestedEndDate || "—"}`;
+
+    bar.innerHTML = `
+      <div class="finance-est-info">
+        <span class="finance-est-badge is-custom">${escapeHtml(badgeText)}</span>
+        <span>${escapeHtml(rangeDetail)}</span>
+        <span class="finance-est-source-note">按交易日实时汇总已同步订单、广告、WFS 配送/仓储账单及月度实退明细（仅计卖家承担实退，未覆盖日自动按款级退款率补齐）。</span>
+        <ul class="finance-coverage-list" aria-label="自定义周期数据覆盖">${coverageItems}</ul>
+        ${notes.map((n) => `<span class="finance-coverage-note">${escapeHtml(n)}</span>`).join("")}
+      </div>
+    `;
+  }
+
+  function renderCustomKpis() {
+    const { meta, kpi } = state.customData;
+    const grid = el("financeKpiGrid");
+    if (!grid || !kpi) return;
+
+    const days = Math.max(1, meta.effectiveDays || 1);
+    const profitPos = num(kpi.grossProfitCny) >= 0;
+    const dailyProfitCny = num(kpi.grossProfitCny) / days;
+    const dailyRevUsd = num(kpi.salesRevenueUsd) / days;
+    const dailyQty = num(kpi.salesQty) / days;
+    const supplyTotal = num(kpi.purchaseCostCny) + num(kpi.firstLegFreightCny);
+    const offsiteVal = num(kpi.offsiteFeeCny);
+    const offsiteNote = Math.abs(offsiteVal) >= 0.01
+      ? ` · 站外 ${offsiteVal > 0 ? cnyShort(offsiteVal) : `冲回 ${cnyShort(Math.abs(offsiteVal))}`}`
+      : "";
+    const showOpProfit = meta.operatingProfitCny != null && Math.abs(num(kpi.inventoryReimbursementUsd)) >= 0.01;
+
+    grid.innerHTML = `
+      <article class="finance-kpi-card featured ${profitPos ? "is-profit" : "is-loss"}">
+        <div class="finance-kpi-head">
+          <span class="finance-kpi-label">周期毛利 (CNY)</span>
+          <span class="finance-delta flat">共 ${days} 天</span>
+        </div>
+        <div class="finance-kpi-value ${profitPos ? "pos" : "neg"}">${cny(kpi.grossProfitCny)}</div>
+        <div class="finance-kpi-sub">利润率 <span class="mono">${pct(kpi.profitMargin, 2)}</span> · 日均毛利 <span class="mono">${cnyShort(dailyProfitCny)}</span></div>
+        ${showOpProfit ? `<div class="finance-kpi-sub" title="剔除一次性库存赔偿后的经营利润参考">经营参考 <span class="mono">${cny(meta.operatingProfitCny)}</span></div>` : ""}
+      </article>
+
+      <article class="finance-kpi-card">
+        <div class="finance-kpi-head">
+          <span class="finance-kpi-label">周期销售额 (USD)</span>
+        </div>
+        <div class="finance-kpi-value">${usd(kpi.salesRevenueUsd)}</div>
+        <div class="finance-kpi-sub">折合 <span class="mono">${cnyShort(kpi.salesRevenueCny)}</span> · 日均 <span class="mono">${usd(dailyRevUsd)}</span> · 件均 <span class="mono">${usd(kpi.avgSellingPriceUsd)}</span></div>
+      </article>
+
+      <article class="finance-kpi-card">
+        <div class="finance-kpi-head">
+          <span class="finance-kpi-label">平台结算净额</span>
+        </div>
+        <div class="finance-kpi-value">${usd(kpi.netSettlementUsd)}</div>
+        <div class="finance-kpi-sub">折合 <span class="mono">${cnyShort(kpi.netSettlementCny)}</span> · 结算率 <span class="mono">${pct(kpi.settlementRatio, 1)}</span></div>
+      </article>
+
+      <article class="finance-kpi-card">
+        <div class="finance-kpi-head">
+          <span class="finance-kpi-label">周期销量</span>
+        </div>
+        <div class="finance-kpi-value">${intText(kpi.salesQty)} <span class="finance-kpi-unit">件</span></div>
+        <div class="finance-kpi-sub">日均 <span class="mono">${dailyQty.toFixed(1)}</span> 件 · 退款率 <span class="mono">${pct(kpi.unitRefundRate, 1)}</span> · 退款 <span class="mono">${intText(kpi.refundQty)}</span> 件</div>
+      </article>
+
+      <article class="finance-kpi-card">
+        <div class="finance-kpi-head">
+          <span class="finance-kpi-label">平台主要费率</span>
+        </div>
+        <div class="finance-rate-chips">
+          <div class="finance-rate-chip"><span>WFS</span><strong>${pct(kpi.wfsFeeRate, 1)}</strong></div>
+          <div class="finance-rate-chip"><span>佣金</span><strong>${pct(kpi.commissionRate, 1)}</strong></div>
+          <div class="finance-rate-chip"><span>广告</span><strong>${pct(kpi.adSpendRate, 1)}</strong></div>
+          <div class="finance-rate-chip"><span>仓储</span><strong>${pct(kpi.storageFeeRate, 1)}</strong></div>
+        </div>
+        <div class="finance-kpi-sub">退款额占收入 <span class="mono">${pct(kpi.refundAmountRate, 1)}</span></div>
+      </article>
+
+      <article class="finance-kpi-card">
+        <div class="finance-kpi-head">
+          <span class="finance-kpi-label">供应链成本 (CNY)</span>
+        </div>
+        <div class="finance-kpi-value">${cnyShort(supplyTotal)}</div>
+        <div class="finance-kpi-sub">采购 <span class="mono">${pct(kpi.purchaseCostRate, 1)}</span> · 头程 <span class="mono">${pct(kpi.firstLegRate, 1)}</span>${offsiteNote}</div>
+      </article>
+    `;
+  }
+
+  function positionChartTooltipAt(wrap, tooltip, x, y) {
+    if (!wrap || !tooltip || tooltip.hidden) return;
+    const rect = wrap.getBoundingClientRect();
+    tooltip.style.right = "auto";
+    const tipW = tooltip.offsetWidth;
+    const tipH = tooltip.offsetHeight;
+    const maxLeft = Math.max(6, rect.width - tipW - 6);
+    const preferredLeft = x + 14 + tipW > rect.width - 6 ? x - tipW - 14 : x + 14;
+    const left = Math.max(6, Math.min(maxLeft, preferredLeft));
+    const maxTop = Math.max(4, rect.height - tipH - 4);
+    const top = Math.max(4, Math.min(maxTop, y - 24));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+  }
+
+  function positionChartTooltipForEvent(wrap, tooltip, event) {
+    if (!wrap || !tooltip || tooltip.hidden || !event) return;
+    const rect = wrap.getBoundingClientRect();
+    positionChartTooltipAt(wrap, tooltip, event.clientX - rect.left, event.clientY - rect.top);
+  }
+
+  function positionChartTooltipForColumn(wrap, tooltip, col) {
+    if (!wrap || !tooltip || tooltip.hidden || !col) return;
+    const rect = wrap.getBoundingClientRect();
+    const colRect = col.getBoundingClientRect();
+    positionChartTooltipAt(
+      wrap,
+      tooltip,
+      colRect.left - rect.left + colRect.width / 2,
+      Math.max(28, colRect.top - rect.top + 24)
+    );
+  }
+
+  function renderDailyTrendChart() {
+    const wrap = el("financeTrendChart");
+    const points = state.customData?.dailyTrend || [];
+    if (!wrap) return;
+    if (!points.length) {
+      wrap.innerHTML = `<div class="finance-empty">所选区间暂无每日趋势数据</div>`;
+      return;
+    }
+
+    const W = 820;
+    const H = 296;
+    const padL = 62;
+    const padR = 50;
+    const padT = 20;
+    const padB = 46;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const maxMoney = Math.max(
+      200,
+      ...points.map((p) => Math.max(num(p.salesRevenueCny), num(p.grossProfitCny), 0))
+    );
+    const minMoney = Math.min(0, ...points.map((p) => Math.min(num(p.grossProfitCny), 0)));
+    const topMoney = maxMoney * 1.1;
+    const bottomMoney = minMoney < 0 ? minMoney * 1.2 : 0;
+    const totalMoneyRange = Math.max(1, topMoney - bottomMoney);
+    const yMoney = (val) => padT + ((topMoney - val) / totalMoneyRange) * plotH;
+    const zeroY = yMoney(0);
+
+    const margins = points.filter((p) => num(p.salesRevenueCny) > 0).map((p) => num(p.profitMargin));
+    const maxMargin = Math.max(0.25, ...(margins.length ? margins : [0.25]));
+    const minMargin = Math.min(-0.25, ...(margins.length ? margins : [-0.25]));
+    const marginTop = Math.min(1.0, Math.ceil(maxMargin * 10) / 10);
+    const marginBottom = Math.max(-1.0, Math.floor(minMargin * 10) / 10);
+    const marginSpan = Math.max(0.1, marginTop - marginBottom);
+    const clampMargin = (v) => Math.max(marginBottom, Math.min(marginTop, v));
+    const yMargin = (val) => padT + ((marginTop - clampMargin(val)) / marginSpan) * plotH;
+
+    const step = plotW / points.length;
+    const revBarW = Math.max(2, Math.min(22, step * 0.62));
+    const profBarW = Math.max(1.5, Math.min(13, step * 0.38));
+
+    const gridCount = 4;
+    let gridSvg = "";
+    for (let i = 0; i <= gridCount; i++) {
+      const ratio = i / gridCount;
+      const y = padT + ratio * plotH;
+      const moneyTick = topMoney - ratio * totalMoneyRange;
+      const marginTick = marginTop - ratio * marginSpan;
+      gridSvg += `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(16,32,58,0.08)" stroke-dasharray="3 3"/>
+        <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#667994" font-size="10.5" font-family="var(--font-mono)">${formatAxisMoney(moneyTick)}</text>
+        <text x="${W - padR + 8}" y="${(y + 4).toFixed(1)}" text-anchor="start" fill="#a9710b" font-size="10.5" font-family="var(--font-mono)">${(marginTick * 100).toFixed(0)}%</text>
+      `;
+    }
+    gridSvg += `<line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${W - padR}" y2="${zeroY.toFixed(1)}" stroke="rgba(16,32,58,0.28)" stroke-width="1.2"/>`;
+
+    const maxLabels = 10;
+    const labelEvery = Math.max(1, Math.ceil(points.length / maxLabels));
+    let barsSvg = "";
+    const lineCoords = [];
+
+    points.forEach((p, idx) => {
+      const cx = padL + step * idx + step / 2;
+      const revVal = num(p.salesRevenueCny);
+      const profVal = num(p.grossProfitCny);
+      const revTop = yMoney(Math.max(0, revVal));
+      const revH = Math.max(0, zeroY - revTop);
+
+      const profTop = profVal >= 0 ? yMoney(profVal) : zeroY;
+      const profH = Math.max(1.2, Math.abs(yMoney(profVal) - zeroY));
+      if (revVal > 0) {
+        lineCoords.push({ x: cx, y: yMargin(num(p.profitMargin)), p });
+      }
+
+      const showLabel = idx % labelEvery === 0 || idx === points.length - 1;
+      const shortDate = p.date.slice(5);
+      const profFill = profVal >= 0 ? "#0b7d5f" : "#d0343a";
+      const chartLabel = `${p.date} 营收 ${cny(p.salesRevenueCny)}，毛利 ${cny(p.grossProfitCny)}，利润率 ${pct(p.profitMargin, 1)}`;
+      const unsettledDot = !p.adCovered
+        ? `<circle cx="${cx.toFixed(1)}" cy="${Math.max(padT + 4, revTop - 5).toFixed(1)}" r="2.8" fill="#d97706" pointer-events="none"/>`
+        : "";
+
+      barsSvg += `
+        <g class="finance-chart-col" tabindex="${idx === 0 ? "0" : "-1"}" role="graphics-symbol" aria-label="${escapeHtml(chartLabel)}" data-day-idx="${idx}">
+          <rect class="fin-hit" x="${(padL + step * idx).toFixed(1)}" y="${padT}" width="${step.toFixed(1)}" height="${plotH + 22}" rx="3"/>
+          <rect x="${(cx - revBarW / 2).toFixed(1)}" y="${revTop.toFixed(1)}" width="${revBarW.toFixed(1)}" height="${revH.toFixed(1)}" rx="${revBarW >= 6 ? 2.5 : 1}" fill="rgba(22,104,214,0.26)"/>
+          <rect x="${(cx - profBarW / 2).toFixed(1)}" y="${profTop.toFixed(1)}" width="${profBarW.toFixed(1)}" height="${profH.toFixed(1)}" rx="${profBarW >= 4 ? 2 : 1}" fill="${profFill}"/>
+          ${unsettledDot}
+          ${showLabel ? `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="#4f6180" font-weight="550" font-size="10" font-family="var(--font-mono)">${shortDate}</text>` : ""}
+        </g>
+      `;
+    });
+
+    const pathD = lineCoords
+      .map((pt, i) => `${i === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
+      .join(" ");
+    const showDots = points.length <= 45;
+    const dotsSvg = showDots
+      ? lineCoords.map((pt) => `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.4" fill="#ffffff" stroke="#a9710b" stroke-width="1.8" pointer-events="none"/>`).join("")
+      : "";
+
+    wrap.innerHTML = `
+      <svg class="finance-chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="group" aria-label="自定义周期每日销售额与毛利趋势，可使用左右方向键浏览日期">
+        ${gridSvg}
+        ${barsSvg}
+        ${pathD ? `<path d="${pathD}" fill="none" stroke="#a9710b" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" pointer-events="none"/>` : ""}
+        ${dotsSvg}
+      </svg>
+      <div class="finance-chart-tooltip" id="financeTrendTooltip" hidden></div>
+    `;
+
+    const tooltip = el("financeTrendTooltip");
+    const columns = Array.from(wrap.querySelectorAll(".finance-chart-col"));
+    columns.forEach((col) => {
+      const idx = Number(col.dataset.dayIdx);
+      const p = points[idx];
+      const showTooltip = (event = null) => {
+        if (!tooltip) return;
+        const profCls = num(p.grossProfitCny) >= 0 ? "finance-num-pos" : "finance-num-neg";
+        const supplyCny = num(p.purchaseCostCny) + num(p.firstLegCostCny);
+        const adBadge = p.adCovered ? "广告实测" : "广告待同步";
+        const wfsBadge = p.wfsActual ? "WFS实扣" : "WFS预估";
+        tooltip.innerHTML = `
+          <div class="tt-head">
+            <span>${escapeHtml(p.date)} · ${escapeHtml(weekdayZh(p.date))}</span>
+            <span class="tt-period">${escapeHtml(adBadge)} · ${escapeHtml(wfsBadge)}</span>
+          </div>
+          <div class="tt-row"><span>销售额</span><strong>${usd(p.salesRevenueUsd)} (${cnyShort(p.salesRevenueCny)})</strong></div>
+          <div class="tt-row"><span>销量</span><strong>${intText(p.salesQty)} 件</strong></div>
+          <div class="tt-row"><span>站内广告</span><strong>${usd(p.adSpendUsd)}</strong></div>
+          <div class="tt-row"><span>WFS 配送</span><strong>${usd(p.wfsFeeUsd)}</strong></div>
+          <div class="tt-row"><span>平台结算</span><strong>${usd(p.netSettlementUsd)} (${cnyShort(p.netSettlementCny)})</strong></div>
+          <div class="tt-row"><span>采购 + 头程</span><strong>${cnyShort(supplyCny)}</strong></div>
+          <div class="tt-row"><span>当日毛利</span><strong class="${profCls}">${cny(p.grossProfitCny)}</strong></div>
+          <div class="tt-row"><span>当日利润率</span><strong class="${profCls}">${pct(p.profitMargin, 2)}</strong></div>
+          ${!p.adCovered ? '<div class="tt-note">当日尚无广告结算记录，毛利可能偏高</div>' : ""}
+        `;
+        tooltip.hidden = false;
+        if (event) {
+          positionChartTooltipForEvent(wrap, tooltip, event);
+        } else {
+          positionChartTooltipForColumn(wrap, tooltip, col);
+        }
+      };
+      col.addEventListener("mouseenter", (event) => showTooltip(event));
+      col.addEventListener("focus", () => {
+        wrap.querySelector('.finance-chart-col[tabindex="0"]')?.setAttribute("tabindex", "-1");
+        col.setAttribute("tabindex", "0");
+        showTooltip();
+      });
+      col.addEventListener("mousemove", (event) => {
+        positionChartTooltipForEvent(wrap, tooltip, event);
+      });
+      col.addEventListener("mouseleave", () => {
+        if (tooltip && document.activeElement !== col) tooltip.hidden = true;
+      });
+      col.addEventListener("blur", () => {
+        if (tooltip) tooltip.hidden = true;
+      });
+      col.addEventListener("keydown", (event) => {
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          columns[idx + (event.key === "ArrowLeft" ? -1 : 1)]?.focus();
+        }
+      });
+    });
+  }
+
+  function updatePageMetaText() {
+    const pageMeta = document.getElementById("pageMeta");
+    if (!pageMeta || !document.getElementById("view-finance")?.classList.contains("active")) return;
+    if (state.viewMode === "custom") {
+      const meta = state.customData?.meta;
+      if (!meta) return;
+      const acct = meta.accountCode || meta.companyName || "店铺";
+      if (meta.effectiveStartDate && meta.effectiveEndDate) {
+        pageMeta.textContent = `${acct} · 自定义时间 · ${meta.effectiveStartDate} 至 ${meta.effectiveEndDate}（${meta.effectiveDays} 天）`;
+      } else {
+        pageMeta.textContent = `${acct} · 自定义时间`;
+      }
+      return;
+    }
+    const meta = state.data?.meta;
+    if (!meta) return;
+    const tag = financePeriodLabel(meta);
+    const rangeText = meta.selectedStartMonth === meta.selectedEndMonth
+      ? `账期 ${meta.selectedStartMonth}${meta.selectedSettlementPeriod ? `（${meta.selectedSettlementPeriod}）` : ""}`
+      : `账期 ${meta.selectedStartMonth} 至 ${meta.selectedEndMonth}（共 ${meta.selectedMonthCount} 期）`;
+    pageMeta.textContent = `${meta.accountCode} · ${tag} · ${rangeText}`;
   }
 
   function renderEmptyView() {
@@ -660,16 +1432,13 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     const scopeEl = el("financeScopeMeta");
     if (scopeEl) {
       const isSingle = meta.selectedStartMonth === meta.selectedEndMonth;
-      const modeTag = meta.selectedAllEstimate
-        ? `<span class="finance-tag est">实时预估</span> `
-        : (meta.selectedHasEstimate ? `<span class="finance-tag est">含预估</span> `
-          : `<span class="finance-tag">财务正式</span> `);
+      const modeTag = `<span class="finance-tag${meta.selectedHasEstimate ? " est" : ""}">${financePeriodLabel(meta)}</span> `;
       const rangeLabel = isSingle
         ? `${modeTag}账期 <strong>${escapeHtml(meta.selectedStartMonth)}</strong>${meta.selectedSettlementPeriod ? `（${escapeHtml(meta.selectedSettlementPeriod)}）` : ""}`
         : `${modeTag}账期 <strong>${escapeHtml(meta.selectedStartMonth)} 至 ${escapeHtml(meta.selectedEndMonth)}</strong> · 共 ${meta.selectedMonthCount} 期`;
       const fxText = kpi ? ` · ${isSingle ? "汇率" : "加权汇率"} <span class="mono">${num(kpi.avgExchangeRate).toFixed(4)}</span>` : "";
       const estCount = (meta.estimatedMonths || []).length;
-      const estSummary = estCount > 0 ? ` + ${estCount} 期实时预估` : "";
+      const estSummary = estCount > 0 ? ` + ${estCount} 期未结账预估` : "";
       scopeEl.innerHTML = `${rangeLabel}${fxText} · 财务正式 ${meta.totalStoreMonths} 期${estSummary}`;
     }
 
@@ -683,9 +1452,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
         { id: "latest", label: `最新正式(${(meta.latestFinalMonth || "").slice(5)}月)`, est: false },
         ...estOptions.map((m) => ({
           id: `est:${m.month}`,
-          label: m.estimateStage === "IN_PROGRESS_ESTIMATE"
-            ? `${m.month.slice(5)}月账期 · 进行中`
-            : `${m.month.slice(5)}月账期 · 预估`,
+          label: `${m.month.slice(5)}月账期 · ${pendingPeriodLabel(m.estimateStage)}`,
           est: true,
         })),
         { id: "3m", label: "近3月正式", est: false },
@@ -714,9 +1481,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
         .map((m) => {
           let suffix = "";
           if (m.estimated) {
-            suffix = m.estimateStage === "IN_PROGRESS_ESTIMATE"
-              ? ` · 进行中 (${m.settlementPeriod || ""})`
-              : ` · 预估 (${m.settlementPeriod || ""})`;
+            suffix = ` · ${pendingPeriodLabel(m.estimateStage)}${m.settlementPeriod ? ` (${m.settlementPeriod})` : ""}`;
           } else if (!m.hasStyleDetail) {
             suffix = " · 无单款";
           } else if (m.settlementPeriod) {
@@ -745,9 +1510,9 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     const customDateRange = state.appliedEstimateParams?.has("customStartDate");
     const badgeText = ctx.customDatesEditable
       ? (customDateRange
-          ? `自定义日期 · ${ctx.elapsedDays} 天`
-          : (isInProgress ? `实时预估 · ${ctx.elapsedDays}/${ctx.plannedDays} 天` : `实时预估 · ${ctx.elapsedDays} 天`))
-      : `含预估账期 ${(ctx.includedEstimateMonths || []).join("、")}`;
+          ? `未结账预估 · 自定义 ${ctx.elapsedDays} 天`
+          : `${pendingPeriodLabel(ctx.stage)} · ${isInProgress ? `${ctx.elapsedDays}/${ctx.plannedDays}` : ctx.elapsedDays} 天`)
+      : `未结账预估账期 ${(ctx.includedEstimateMonths || []).join("、")}`;
 
     const calRange = ctx.calibrationMonths?.length
       ? `${ctx.calibrationMonths[0]}~${ctx.calibrationMonths[ctx.calibrationMonths.length - 1]}`
@@ -761,6 +1526,8 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
         ctx.wfsCoveredThrough, true, ctx.wfsCoveredDays, ctx.coverageDays),
       dataCoverage("WFS 仓储", wfsCoverage(ctx.storageCoveredDays, ctx.coverageDays, ctx.storageActualUsed),
         ctx.storageCoveredThrough, true, ctx.storageCoveredDays, ctx.coverageDays),
+      dataCoverage("月度退款", wfsCoverage(ctx.returnCoveredDays, ctx.coverageDays, ctx.returnActualUsed),
+        ctx.returnCoveredThrough, true, ctx.returnCoveredDays, ctx.coverageDays),
     ].join("");
 
     const dateInputs = ctx.customDatesEditable
@@ -787,9 +1554,10 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     bar.innerHTML = `
       <div class="finance-est-info">
         <span class="finance-est-badge ${isInProgress ? "in-progress" : ""}">${escapeHtml(badgeText)}</span>
-        <span>${ctx.customDatesEditable ? "交易日期" : "最近一期预估日期"} ${escapeHtml(ctx.periodStart)} 至 ${escapeHtml(ctx.periodEnd)} · 费率校准 ${escapeHtml(calRange)}</span>
-        <ul class="finance-coverage-list" aria-label="预估数据覆盖日期">${coverageItems}</ul>
-        ${ctx.refundCostRecoveryRate != null ? '<span class="finance-coverage-note">使用已维护采购成本时，退款货本回收按 ' + pct(ctx.refundCostRecoveryRate, 0) + ' 估算。</span>' : ""}
+        <span>${ctx.customDatesEditable ? "交易日期" : "最近一期未结账预估"} ${escapeHtml(ctx.periodStart)} 至 ${escapeHtml(ctx.periodEnd)} · 费率校准 ${escapeHtml(calRange)}</span>
+        <span class="finance-est-source-note">未结账部分的销量和美元销售额来自已同步订单。退款按费率估算，配送与仓储按账单覆盖计入，净回款和毛利为预估。</span>
+        <ul class="finance-coverage-list" aria-label="未结账账期数据覆盖">${coverageItems}</ul>
+        ${ctx.refundCostRecoveryRate != null ? '<span class="finance-coverage-note">' + (num(ctx.refundCostRecoveryRate) <= 0 ? '采购与头程按财务口径 100% 销量计提（不扣退货货本回收）；已导入月度退货表的日期直接采用卖家承担实退明细。' : ('使用已维护采购成本时，退款货本回收按 ' + pct(ctx.refundCostRecoveryRate, 0) + ' 估算。')) + '</span>' : ""}
         ${adStatus !== "实测" ? '<span class="finance-coverage-note">所选预估区间的部分广告费用待同步，利润可能偏高。</span>' : ""}
       </div>
       <form class="finance-est-controls" aria-label="重算财务预估" method="get" action="/api/finance/overview">
@@ -812,8 +1580,23 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     const grid = el("financeKpiGrid");
     if (!grid || !kpi) return;
 
-    const estPrefix = meta.selectedAllEstimate ? "预估" : (meta.selectedHasEstimate ? "含预估的" : "");
-    const profitLabel = meta.selectedAllEstimate ? "预估利润" : (meta.selectedHasEstimate ? "利润（含预估）" : "财务毛利");
+    const { selectedAllEstimate, selectedHasEstimate } = meta;
+    const estimateLabel = (label) => selectedAllEstimate ? `预估${label}`
+      : selectedHasEstimate ? `${label}（含预估）` : label;
+    const profitLabel = selectedHasEstimate ? estimateLabel("毛利") : "财务毛利";
+    const salesLabel = selectedAllEstimate ? "未结账订单销量" : selectedHasEstimate ? "销量（含未结账订单）" : "销量";
+    const revenueLabel = selectedAllEstimate ? "未结账订单销售额" : selectedHasEstimate ? "销售额（含未结账订单）" : "销售收入";
+    let salesSource = selectedAllEstimate ? "按已同步订单统计" : "";
+    if (selectedHasEstimate && !selectedAllEstimate) {
+      const selectedMonths = (state.data.monthlyTrend || []).filter((month) => month.inSelectedRange);
+      const formalMonths = selectedMonths.filter((month) => !month.estimated);
+      const pendingMonths = selectedMonths.filter((month) => month.estimated);
+      const formalQty = formalMonths.reduce((sum, month) => sum + num(month.salesQty), 0);
+      const pendingQty = pendingMonths.reduce((sum, month) => sum + num(month.salesQty), 0);
+      salesSource = formalMonths.length && pendingMonths.length && formalQty + pendingQty === num(kpi.salesQty)
+        ? `正式 ${intText(formalQty)} 件 · 未结账订单 ${intText(pendingQty)} 件`
+        : "正式账期销量 + 未结账已同步订单";
+    }
     const operatingProfit = meta.estimateContext?.operatingProfitCny;
     const profitPos = num(kpi.grossProfitCny) >= 0;
     const supplyTotal = num(kpi.purchaseCostCny) + num(kpi.firstLegFreightCny);
@@ -829,22 +1612,22 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
           ${deltaBadge(kpi.grossProfitCny, previousKpi?.grossProfitCny, "cny")}
         </div>
         <div class="finance-kpi-value ${profitPos ? "pos" : "neg"}">${cny(kpi.grossProfitCny)}</div>
-        <div class="finance-kpi-sub">${estPrefix}利润率 <span class="mono">${pct(kpi.profitMargin, 2)}</span> ${deltaBadge(kpi.profitMargin, previousKpi?.profitMargin, "pp")}</div>
+        <div class="finance-kpi-sub">${estimateLabel("利润率")} <span class="mono">${pct(kpi.profitMargin, 2)}</span> ${deltaBadge(kpi.profitMargin, previousKpi?.profitMargin, "pp")}</div>
         ${operatingProfit != null ? `<div class="finance-kpi-sub" title="预估段利润扣除单列的库存赔偿，采购成本中已有的冲回按原口径保留">预估段经营参考 <span class="mono">${cny(operatingProfit)}</span></div>` : ""}
       </article>
 
       <article class="finance-kpi-card">
         <div class="finance-kpi-head">
-          <span class="finance-kpi-label">${meta.selectedAllEstimate ? "实时销售收入 (USD)" : "销售收入 (USD)"}</span>
+          <span class="finance-kpi-label">${revenueLabel} (USD)</span>
           ${deltaBadge(kpi.salesRevenueUsd, previousKpi?.salesRevenueUsd, "percent")}
         </div>
         <div class="finance-kpi-value">${usd(kpi.salesRevenueUsd)}</div>
-        <div class="finance-kpi-sub">折合 <span class="mono">${cnyShort(kpi.salesRevenueCny)}</span> · 件均售价 <span class="mono">${usd(kpi.avgSellingPriceUsd)}</span></div>
+        <div class="finance-kpi-sub">${selectedAllEstimate ? "按预估汇率折合" : "折合"} <span class="mono">${cnyShort(kpi.salesRevenueCny)}</span> · 件均售价 <span class="mono">${usd(kpi.avgSellingPriceUsd)}</span></div>
       </article>
 
       <article class="finance-kpi-card">
         <div class="finance-kpi-head">
-          <span class="finance-kpi-label">${estPrefix}平台结算净额</span>
+          <span class="finance-kpi-label">${estimateLabel("平台结算净额")}</span>
           ${deltaBadge(kpi.netSettlementUsd, previousKpi?.netSettlementUsd, "percent")}
         </div>
         <div class="finance-kpi-value">${usd(kpi.netSettlementUsd)}</div>
@@ -853,16 +1636,17 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
 
       <article class="finance-kpi-card">
         <div class="finance-kpi-head">
-          <span class="finance-kpi-label">${estPrefix}销量</span>
+          <span class="finance-kpi-label">${salesLabel}</span>
           ${deltaBadge(kpi.salesQty, previousKpi?.salesQty, "percent")}
         </div>
         <div class="finance-kpi-value">${intText(kpi.salesQty)} <span class="finance-kpi-unit">件</span></div>
-        <div class="finance-kpi-sub">退款率 <span class="mono">${pct(kpi.unitRefundRate, 1)}</span> · 退款 <span class="mono">${intText(kpi.refundQty)}</span> 件 · 退货 <span class="mono">${intText(kpi.returnQty)}</span> 件</div>
+        ${salesSource ? `<div class="finance-kpi-sub">${salesSource}</div>` : ""}
+        <div class="finance-kpi-sub">${estimateLabel("退款率")} <span class="mono">${pct(kpi.unitRefundRate, 1)}</span> · ${estimateLabel("退款")} <span class="mono">${intText(kpi.refundQty)}</span> 件 · ${estimateLabel("退货")} <span class="mono">${intText(kpi.returnQty)}</span> 件</div>
       </article>
 
       <article class="finance-kpi-card">
         <div class="finance-kpi-head">
-          <span class="finance-kpi-label">平台主要费率</span>
+          <span class="finance-kpi-label">${selectedHasEstimate ? "平台主要费率（含预估）" : "平台主要费率"}</span>
         </div>
         <div class="finance-rate-chips">
           <div class="finance-rate-chip"><span>WFS</span><strong>${pct(kpi.wfsFeeRate, 1)}</strong></div>
@@ -870,12 +1654,12 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
           <div class="finance-rate-chip"><span>广告</span><strong>${pct(kpi.adSpendRate, 1)}</strong></div>
           <div class="finance-rate-chip"><span>仓储</span><strong>${pct(kpi.storageFeeRate, 1)}</strong></div>
         </div>
-        <div class="finance-kpi-sub">退款额占收入 <span class="mono">${pct(kpi.refundAmountRate, 1)}</span></div>
+        <div class="finance-kpi-sub">${estimateLabel("退款额")}占收入 <span class="mono">${pct(kpi.refundAmountRate, 1)}</span></div>
       </article>
 
       <article class="finance-kpi-card">
         <div class="finance-kpi-head">
-          <span class="finance-kpi-label">${estPrefix}供应链成本 (CNY)</span>
+          <span class="finance-kpi-label">${estimateLabel("供应链成本")} (CNY)</span>
         </div>
         <div class="finance-kpi-value">${cnyShort(supplyTotal)}</div>
         <div class="finance-kpi-sub">采购 <span class="mono">${pct(kpi.purchaseCostRate, 1)}</span> · 头程 <span class="mono">${pct(kpi.firstLegRate, 1)}</span>${offsiteNote}</div>
@@ -988,7 +1772,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
         ? `stroke="rgba(22,104,214,0.55)" stroke-width="0.9" stroke-dasharray="2.5 1.5"`
         : "";
 
-      const chartLabel = `${p.month} ${p.estimated ? "预估" : "财务正式"}，毛利 ${cny(p.grossProfitCny)}，选择账期`;
+      const chartLabel = `${p.month} ${p.estimated ? pendingPeriodLabel(p.estimateStage) : "财务正式"}，${p.estimated ? "预估毛利" : "毛利"} ${cny(p.grossProfitCny)}，选择账期`;
       barsSvg += `
         <g class="finance-chart-col ${dimmed ? "is-dimmed" : ""}" tabindex="${p.month === firstFocusableMonth ? "0" : "-1"}" role="button" aria-label="${escapeHtml(chartLabel)}" data-trend-idx="${idx}" data-month="${escapeHtml(p.month)}">
           <rect class="fin-hit" x="${(padL + step * idx).toFixed(1)}" y="${padT}" width="${step.toFixed(1)}" height="${plotH + 22}" rx="4"/>
@@ -1037,56 +1821,48 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     columns.forEach((col) => {
       const idx = Number(col.dataset.trendIdx);
       const p = points[idx];
-      const showTooltip = () => {
+      const showTooltip = (event = null) => {
         if (!tooltip) return;
         const profCls = num(p.grossProfitCny) >= 0 ? "finance-num-pos" : "finance-num-neg";
-        const stageTag = p.estimated
-          ? (p.estimateStage === "IN_PROGRESS_ESTIMATE" ? "实时预估 · 进行中" : "完整账期预估")
-          : "财务正式";
         const noteHtml = p.estimated
-          ? `<div class="tt-note" style="color:#1655b8">${stageTag} · 点击查看该期详情并可微调参数</div>`
+          ? '<div class="tt-note" style="color:#1655b8">销量和美元销售额按已同步订单统计</div>'
           : (!p.hasStyleDetail
               ? `<div class="tt-note">该月仅有店铺汇总，无单款明细</div>`
               : `<div class="tt-note" style="color:var(--steel-copy)">点击柱子可直接切换到该月</div>`);
 
         tooltip.innerHTML = `
           <div class="tt-head">
-            <span>${escapeHtml(p.month)}${p.estimated ? ' <span class="finance-tag est">预估</span>' : ""}</span>
+            <span>${escapeHtml(p.month)}${p.estimated ? ` <span class="finance-tag est">${pendingPeriodLabel(p.estimateStage)}</span>` : ""}</span>
             <span class="tt-period">${p.settlementPeriod ? escapeHtml(p.settlementPeriod) : `汇率 ${num(p.exchangeRate).toFixed(4)}`}</span>
           </div>
-          <div class="tt-row"><span>销售收入</span><strong>${usd(p.salesRevenueUsd)} (${cnyShort(p.salesRevenueCny)})</strong></div>
-          <div class="tt-row"><span>平台结算</span><strong>${usd(p.netSettlementUsd)} (${cnyShort(p.netSettlementCny)})</strong></div>
+          <div class="tt-row"><span>${p.estimated ? "订单销售额" : "销售收入"}</span><strong>${usd(p.salesRevenueUsd)} (${cnyShort(p.salesRevenueCny)})</strong></div>
+          <div class="tt-row"><span>${p.estimated ? "预估平台结算" : "平台结算"}</span><strong>${usd(p.netSettlementUsd)} (${cnyShort(p.netSettlementCny)})</strong></div>
           <div class="tt-row"><span>${p.estimated ? "预估毛利" : "最终毛利"}</span><strong class="${profCls}">${cny(p.grossProfitCny)}</strong></div>
           <div class="tt-row"><span>${p.estimated ? "预估利润率" : "利润率"}</span><strong class="${profCls}">${pct(p.profitMargin, 2)}</strong></div>
-          <div class="tt-row"><span>销量 / 退款率</span><strong>${intText(p.salesQty)} 件 · ${pct(p.unitRefundRate, 1)}</strong></div>
+          <div class="tt-row"><span>${p.estimated ? "已同步订单销量" : "销量"}</span><strong>${intText(p.salesQty)} 件</strong></div>
+          <div class="tt-row"><span>${p.estimated ? "预估退款率" : "退款率"}</span><strong>${pct(p.unitRefundRate, 1)}</strong></div>
           ${noteHtml}
         `;
-        tooltip.style.left = "";
-        tooltip.style.top = "";
-        tooltip.style.right = "";
         tooltip.hidden = false;
+        if (event) {
+          positionChartTooltipForEvent(wrap, tooltip, event);
+        } else {
+          positionChartTooltipForColumn(wrap, tooltip, col);
+        }
       };
       const selectMonth = () => {
         state.activePreset = p.estimated ? `est:${p.month}` : (p.month === state.data?.meta?.latestFinalMonth ? "latest" : "custom");
         clearEstimateOverrides();
         loadRange(p.month, p.month);
       };
-      col.addEventListener("mouseenter", showTooltip);
+      col.addEventListener("mouseenter", (event) => showTooltip(event));
       col.addEventListener("focus", () => {
         wrap.querySelector('.finance-chart-col[tabindex="0"]')?.setAttribute("tabindex", "-1");
         col.setAttribute("tabindex", "0");
         showTooltip();
       });
       col.addEventListener("mousemove", (event) => {
-        if (!tooltip || tooltip.hidden) return;
-        const rect = wrap.getBoundingClientRect();
-        const x = event.clientX - rect.left;
-        const y = event.clientY - rect.top;
-        const left = x + 16 + tooltip.offsetWidth > rect.width ? Math.max(6, x - tooltip.offsetWidth - 14) : x + 14;
-        const top = Math.max(4, Math.min(rect.height - tooltip.offsetHeight - 4, y - 24));
-        tooltip.style.right = "auto";
-        tooltip.style.left = `${left}px`;
-        tooltip.style.top = `${top}px`;
+        positionChartTooltipForEvent(wrap, tooltip, event);
       });
       col.addEventListener("mouseleave", () => {
         if (tooltip && document.activeElement !== col) tooltip.hidden = true;
@@ -1123,8 +1899,11 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
 
   function renderBreakdown() {
     const body = el("financeBreakdownBody");
-    const items = state.data?.costBreakdown || [];
-    const showSource = Boolean(state.data?.meta?.selectedHasEstimate);
+    const payload = activePayload();
+    const isCustom = state.viewMode === "custom";
+    const items = payload?.costBreakdown || [];
+    const meta = payload?.meta;
+    const showSource = isCustom || Boolean(meta?.selectedHasEstimate);
     if (!body) return;
     if (!items.length) {
       body.innerHTML = `<div class="finance-empty">暂无损益结构数据</div>`;
@@ -1138,6 +1917,9 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
       const isRevenue = item.group === "REVENUE";
       const isSubtotal = item.group === "SUBTOTAL";
       const isCost = item.group === "CNY_COST";
+      const sourceTag = isRevenue && showSource
+        ? (isCustom || meta.selectedAllEstimate ? "已同步订单" : "正式账期 + 已同步订单")
+        : item.sourceTag;
       const rowCls = isProfit
         ? `is-profit ${num(item.amountCny) >= 0 ? "pos" : "neg"}`
         : isRevenue ? "is-revenue"
@@ -1155,7 +1937,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
 
       return `
         <div class="finance-bd-row ${rowCls}">
-          <span class="finance-bd-label" title="${escapeHtml(item.label)}">${escapeHtml(item.label)}${sourcePillHtml(item.sourceTag, showSource)}</span>
+          <span class="finance-bd-label" title="${escapeHtml(item.label)}">${escapeHtml(item.label)}${sourcePillHtml(sourceTag, showSource)}</span>
           <div class="finance-bd-bar-track">
             <div class="finance-bd-bar ${barCls}" style="width:${barPct.toFixed(1)}%"></div>
           </div>
@@ -1179,7 +1961,8 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
   }
 
   function renderFilterOptions() {
-    const opts = state.data?.filterOptions || { categories: [], seasons: [], statuses: [] };
+    const payload = activePayload();
+    const opts = payload?.filterOptions || { categories: [], seasons: [], statuses: [] };
     const fill = (selectId, placeholder, list, currentVal) => {
       const sel = el(selectId);
       if (!sel) return;
@@ -1194,7 +1977,9 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     };
     state.categoryFilter = fill("financeCategoryFilter", "全部类目", opts.categories || [], state.categoryFilter);
     state.seasonFilter = fill("financeSeasonFilter", "全部季节", opts.seasons || [], state.seasonFilter);
-    state.statusFilter = fill("financeStatusFilter", "全部状态", opts.statuses || [], state.statusFilter);
+    const statuses = [...(opts.statuses || [])];
+    if (!statuses.includes("清算") && (payload?.styles || []).some(isClearanceStyle)) statuses.push("清算");
+    state.statusFilter = fill("financeStatusFilter", "全部状态", statuses, state.statusFilter);
   }
 
   function isClearanceStatus(status) {
@@ -1202,11 +1987,15 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
   }
 
   function isClearanceStyle(s) {
-    return isClearanceStatus(s?.listingStatus);
+    return Boolean(s?.clearance) || isClearanceStatus(s?.listingStatus);
+  }
+
+  function displayListingStatus(s) {
+    return isClearanceStyle(s) ? "清算" : (s?.listingStatus || "");
   }
 
   function filteredStyles() {
-    const all = state.data?.styles || [];
+    const all = activePayload()?.styles || [];
     const q = state.search.toLowerCase();
     const list = all.filter((s) => {
       if (state.hideClearance && isClearanceStyle(s)) return false;
@@ -1214,7 +2003,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
       if (state.profitFilter === "loss" && !(num(s.profitCny) < 0)) return false;
       if (state.categoryFilter && s.category !== state.categoryFilter) return false;
       if (state.seasonFilter && s.season !== state.seasonFilter) return false;
-      if (state.statusFilter && s.listingStatus !== state.statusFilter) return false;
+      if (state.statusFilter && displayListingStatus(s) !== state.statusFilter) return false;
       if (q) {
         const hay = `${s.parentSku} ${s.productName || ""} ${s.category || ""} ${s.season || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -1238,10 +2027,25 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
   }
 
   function renderStyleTable() {
-    if (!state.data?.meta?.availableMonths?.length) return;
-    const { meta, styleSummary } = state.data;
+    const isCustom = state.viewMode === "custom";
+    const payload = activePayload();
+    if (!payload?.meta) return;
+    if (!isCustom && !payload.meta.availableMonths?.length) return;
+    const { meta, styleSummary } = payload;
+    const sourceNote = el("financeStyleSourceNote");
+    if (sourceNote) {
+      if (isCustom) {
+        sourceNote.textContent = meta.effectiveStartDate
+          ? `统计口径：${meta.effectiveStartDate} 至 ${meta.effectiveEndDate}（${meta.effectiveDays} 天）已同步订单与费用；点击「月度趋势」可查看该款历史账期。`
+          : "选择款号的月度趋势可查看历史利润与费用。";
+      } else {
+        sourceNote.textContent = meta.selectedHasEstimate
+          ? "未结账部分的销量和美元销售额按已同步订单统计，标记为预估的款号包含未结账损益。"
+          : "选择款号的月度趋势可查看历史利润与费用。";
+      }
+    }
     const noticeEl = el("financeMissingNotice");
-    const missing = meta.missingStyleMonthsInRange || [];
+    const missing = isCustom ? [] : (meta.missingStyleMonthsInRange || []);
     if (noticeEl) {
       if (missing.length > 0) {
         noticeEl.hidden = false;
@@ -1263,7 +2067,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
       btn.setAttribute("aria-pressed", String(active));
     });
 
-    const allStyles = state.data?.styles || [];
+    const allStyles = payload?.styles || [];
     const clearanceCount = allStyles.filter(isClearanceStyle).length;
     const toggleClearanceBtn = el("financeToggleClearance");
     if (toggleClearanceBtn) {
@@ -1298,7 +2102,9 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
         <span class="finance-stat-pill pos">盈利 <strong>${profCount}</strong></span>
         <span class="finance-stat-pill neg">亏损 <strong>${lossCount}</strong></span>
         ${state.hideClearance && clearanceCount > 0 ? `<span class="finance-stat-pill clearance">已隐藏清算款 <strong>${clearanceCount}</strong></span>` : ""}
-        ${meta.selectedAllEstimate ? `<span class="finance-stat-pill" style="background:rgba(22,104,214,0.1);color:#1655b8">当前为实时预估</span>` : ""}
+        ${isCustom
+          ? `<span class="finance-tag est">自定义 ${meta.effectiveDays} 天</span>`
+          : (meta.selectedHasEstimate ? `<span class="finance-tag est">${financePeriodLabel(meta)}</span>` : "")}
       `;
     }
 
@@ -1307,7 +2113,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     if (!tbody || !tfoot) return;
 
     if (!rows.length) {
-      const emptyMsg = meta.selectedMonthCount === 1 && missing.length === 1
+      const emptyMsg = !isCustom && meta.selectedMonthCount === 1 && missing.length === 1
         ? `${missing[0]} 仅有店铺汇总，暂无单款明细`
         : (state.hideClearance && clearanceCount > 0
             ? "当前结果已被清算款筛选隐藏，点击「显示清算款」可恢复查看"
@@ -1317,7 +2123,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
       return;
     }
 
-    const multiMonth = meta.selectedMonthCount > 1;
+    const multiMonth = !isCustom && meta.selectedMonthCount > 1;
     let sumQty = 0, sumRefundQty = 0, sumRevUsd = 0, sumRevCny = 0;
     let sumWfsUsd = 0, sumAdUsd = 0, sumNetCny = 0, sumPurCny = 0, sumFlCny = 0, sumOffCny = 0, sumProfCny = 0;
 
@@ -1346,10 +2152,11 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
             ? `<span class="finance-tag fallback" title="缺少该款历史与假设成本，按店铺均值推算">均值成本</span>`
             : "");
       const tags = [
-        s.listingStatus ? `<span class="finance-tag ${statusCls}">${escapeHtml(s.listingStatus)}</span>` : "",
+        displayListingStatus(s) ? `<span class="finance-tag ${statusCls}">${escapeHtml(displayListingStatus(s))}</span>` : "",
         s.category ? `<span class="finance-tag">${escapeHtml(s.category)}</span>` : "",
         s.season ? `<span class="finance-tag">${escapeHtml(s.season)}</span>` : "",
         multiMonth ? `<span class="finance-tag">${s.monthsActive}月</span>` : "",
+        !isCustom && s.hasEstimatedData ? `<span class="finance-tag est">${financePeriodLabel(meta)}</span>` : "",
         fallbackTag,
       ].filter(Boolean).join("");
 
@@ -1361,6 +2168,15 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
       const supplyRate = num(s.salesRevenueCny) > 0 ? supplyCost / num(s.salesRevenueCny) : 0;
       const refundRateCls = num(s.unitRefundRate) >= 0.15 ? "finance-num-warn" : "";
       const adRateCls = num(s.adSpendRate) >= 0.15 ? "finance-num-warn" : "";
+      const refundBasisTag = s.refundBasis === "ACTUAL_RETURN"
+        ? `<span class="finance-refund-basis-tag" title="已导入该周期月度退货表，直接按卖家承担实退明细核算">实退</span>`
+        : (s.refundBasis === "ACTUAL_PLUS_RATE"
+            ? `<span class="finance-refund-basis-tag" title="部分日期按月度实退明细，未覆盖日期按款级退款率补齐">实退+估</span>`
+            : (s.refundBasis === "MANUAL_LOW_SAMPLE"
+                ? `<span class="finance-refund-basis-tag" title="系统累计退款样本销量低于阈值，已自动采用手工退款率">手工·低样本</span>`
+                : (isCustom && s.refundBasis === "MANUAL"
+                    ? `<span class="finance-refund-basis-tag" title="款号已设置为优先采用手工退款率">手工</span>`
+                    : "")));
 
       return `
         <tr data-style-sku="${escapeHtml(s.parentSku)}">
@@ -1377,7 +2193,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
           <td class="num">${intText(s.salesQty)}</td>
           <td class="num">${s.salesQty > 0 ? usd(s.avgSellingPriceUsd) : "—"}</td>
           <td class="num">${usd(s.salesRevenueUsd)}<span class="finance-sub-num">${cnyShort(s.salesRevenueCny)}</span></td>
-          <td class="num ${refundRateCls}">${pct(s.unitRefundRate, 1)}<span class="finance-sub-num">${intText(s.refundQty)}件</span></td>
+          <td class="num ${refundRateCls}">${pct(s.unitRefundRate, 1)}<span class="finance-sub-num">${intText(s.refundQty)}件</span>${refundBasisTag}</td>
           <td class="num">${pct(s.wfsFeeRate, 1)}<span class="finance-sub-num">${usd(Math.abs(num(s.wfsFeeUsd)))}</span></td>
           <td class="num ${adRateCls}">${pct(s.adSpendRate, 1)}<span class="finance-sub-num">${usd(Math.abs(num(s.adSpendUsd)))}</span></td>
           <td class="num">${cnyShort(s.netSettlementCny)}</td>
@@ -1433,19 +2249,23 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     state.drawerRequest?.abort();
     const request = new AbortController();
     state.drawerRequest = request;
-    const overview = state.data;
-    const params = new URLSearchParams(state.appliedEstimateParams || estimateRequestParams());
-    if (overview?.meta?.estimateContext?.customDatesEditable && params.has("customStartDate")) {
+    const isCustom = state.viewMode === "custom";
+    const overview = activePayload();
+    const params = isCustom
+      ? new URLSearchParams({ includeEstimate: "true" })
+      : new URLSearchParams(state.appliedEstimateParams || estimateRequestParams());
+    if (!isCustom && overview?.meta?.estimateContext?.customDatesEditable && params.has("customStartDate")) {
       params.set("targetEstimateMonth", overview.meta.estimateContext.month);
     }
     titleEl.textContent = `${parentSku} · 跨月利润详情`;
     metaEl.textContent = "正在加载款号账期明细…";
     bodyEl.innerHTML = `<div class="finance-empty">加载中…</div>`;
+    state.drawerDetail = null;
     if (!drawer.open) drawer.showModal();
 
     try {
       const detail = await fetchJson(`/styles/${encodeURIComponent(parentSku)}?${params}`, { signal: request.signal });
-      if (!request.signal.aborted) renderStyleDrawer(detail, overview);
+      if (!request.signal.aborted) renderStyleDrawer(detail, overview, isCustom);
     } catch (error) {
       if (request.signal.aborted) return;
       metaEl.textContent = "加载失败";
@@ -1453,17 +2273,55 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     }
   }
 
-  function renderStyleDrawer(detail, overview) {
+  async function toggleStyleClearance(parentSku, clearance) {
+    if (state.clearanceSaving) return;
+    const detail = state.drawerDetail;
+    if (!detail || detail.parentSku !== parentSku) return;
+
+    const isCustom = state.viewMode === "custom";
+    state.clearanceSaving = true;
+    renderStyleDrawer(detail, activePayload(), isCustom);
+    try {
+      const result = await fetchJson(`/styles/${encodeURIComponent(parentSku)}/clearance`, {
+        method: "PATCH",
+        body: { clearance },
+      });
+      const manual = Boolean(result?.manualClearance);
+      detail.manualClearance = manual;
+      detail.clearance = manual || isClearanceStatus(detail.listingStatus);
+      for (const dataset of [state.data, state.customData]) {
+        const row = dataset?.styles?.find((s) => s.parentSku === parentSku);
+        if (row) {
+          row.manualClearance = manual;
+          row.clearance = manual || isClearanceStatus(row.listingStatus);
+        }
+      }
+      state.clearanceSaving = false;
+      renderFilterOptions();
+      renderStyleTable();
+      renderStyleDrawer(detail, activePayload(), isCustom);
+      notify(clearance
+        ? "已标记为清算款"
+        : (detail.clearance ? "已取消手工标记；财务导入状态仍为清算" : "已取消清算款标记"));
+    } catch (error) {
+      state.clearanceSaving = false;
+      renderStyleDrawer(detail, activePayload(), isCustom);
+      notify(error.message || "更新清算标记失败");
+    }
+  }
+
+  function renderStyleDrawer(detail, overview, isCustom = false) {
     const titleEl = el("financeDrawerTitle");
     const metaEl = el("financeDrawerMeta");
     const bodyEl = el("financeDrawerBody");
     const lt = detail.lifetime;
+    state.drawerDetail = detail;
 
     titleEl.textContent = `${detail.parentSku} · 跨月利润轨迹`;
     const estNote = lt.estimatedMonthsCount > 0
       ? (lt.finalizedOnly
-          ? `（上方累计为财务正式 ${lt.monthsActive} 个月；下方已追加 ${lt.estimatedMonthsCount} 期实时预估）`
-          : `（该款为新品，当前仅含 ${lt.estimatedMonthsCount} 期实时预估）`)
+          ? `（累计为 ${lt.monthsActive} 期正式财务，月度明细另列 ${lt.estimatedMonthsCount} 期未结账预估）`
+          : `（当前为 ${lt.estimatedMonthsCount} 期未结账数据）`)
       : `（共 ${lt.monthsActive} 个财务月）`;
     metaEl.textContent = `${lt.firstMonth} 至 ${lt.lastMonth} ${estNote}`;
 
@@ -1472,23 +2330,33 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
       ? `<img class="finance-drawer-thumb" src="${escapeHtml(img)}" alt="" referrerpolicy="no-referrer">`
       : `<span class="finance-drawer-thumb">${escapeHtml(detail.parentSku.slice(-4))}</span>`;
 
-    const metaTags = [detail.listingStatus, detail.category, detail.season, detail.ownerName]
+    const detailStatus = detail.clearance ? "清算" : detail.listingStatus;
+    const metaTags = [detailStatus, detail.category, detail.season, detail.ownerName]
       .filter(Boolean)
-      .map((t) => `<span class="finance-tag">${escapeHtml(t)}</span>`)
-      .join("");
+      .map((t) => `<span class="finance-tag ${String(t).includes("清算") ? "clearance" : ""}">${escapeHtml(t)}</span>`)
+      .join("")
+      + (detail.manualClearance ? '<span class="finance-tag clearance">手工标记</span>' : "");
+
+    const clearanceButton = detail.clearance
+      ? (detail.manualClearance
+          ? `<button class="finance-detail-btn clearance-action" type="button" data-finance-clearance="false" title="取消手工清算标记"${state.clearanceSaving ? " disabled" : ""}>${state.clearanceSaving ? "保存中…" : "取消清算标记"}</button>`
+          : '<span class="finance-clearance-hint">财务导入已标记清算</span>')
+      : `<button class="finance-detail-btn clearance-action" type="button" data-finance-clearance="true" title="标记后同步到产品目录清货款状态，并停止该款补货/做货建议"${state.clearanceSaving ? " disabled" : ""}>${state.clearanceSaving ? "保存中…" : "标记清算款"}</button>`;
 
     const profCls = num(lt.profitCny) >= 0 ? "pos" : "neg";
     const selected = overview?.styles?.find((style) => style.parentSku === detail.parentSku);
     const selection = overview?.meta;
-    const selectionLabel = selection?.selectedSettlementPeriod
-      ? `${selection.selectedStartMonth}（${selection.selectedSettlementPeriod}）`
-      : `${selection?.selectedStartMonth || ""} 至 ${selection?.selectedEndMonth || ""}`;
+    const selectionLabel = isCustom
+      ? `${selection?.effectiveStartDate || ""} 至 ${selection?.effectiveEndDate || ""}（${selection?.effectiveDays || 0} 天）`
+      : (selection?.selectedSettlementPeriod
+          ? `${selection.selectedStartMonth}（${selection.selectedSettlementPeriod}）`
+          : `${selection?.selectedStartMonth || ""} 至 ${selection?.selectedEndMonth || ""}`);
 
     const monthsDesc = detail.months.slice().reverse();
     const tableRows = monthsDesc.map((m) => {
       const mProfCls = num(m.profitCny) > 0 ? "finance-num-pos" : num(m.profitCny) < 0 ? "finance-num-neg" : "";
       const estPill = m.estimated
-        ? ` <span class="finance-tag est">${m.estimateStage === "IN_PROGRESS_ESTIMATE" ? "进行中" : "预估"}</span>`
+        ? ` <span class="finance-tag est">${pendingPeriodLabel(m.estimateStage)}</span>`
         : "";
       const refundSource = m.estimated ? basisText(m.refundBasis) : "";
       const commissionSource = m.estimated ? basisText(m.commissionBasis) : "";
@@ -1496,10 +2364,10 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
       return `
         <tr ${m.estimated ? 'style="background:rgba(22,104,214,0.035)"' : ""}>
           <td class="mono" style="white-space:nowrap"><strong>${escapeHtml(m.month)}</strong>${estPill}${m.settlementPeriod ? `<span class="finance-sub-num">${escapeHtml(m.settlementPeriod)}</span>` : ""}</td>
-          <td class="num">${intText(m.salesQty)}</td>
+          <td class="num">${intText(m.salesQty)}${m.estimated ? '<span class="finance-sub-num">已同步订单</span>' : ""}</td>
           <td class="num">${m.salesQty > 0 ? usd(m.avgSellingPriceUsd) : "—"}</td>
           <td class="num">${usd(m.salesRevenueUsd)}</td>
-          <td class="num">${pct(m.unitRefundRate, 1)}<span class="finance-sub-num">${intText(m.refundQty)}件 · ${usd(Math.abs(num(m.refundUsd)))}</span>${refundSource ? `<span class="finance-sub-num">${refundSource}</span>` : ""}</td>
+          <td class="num">${pct(m.unitRefundRate, 1)}<span class="finance-sub-num">${m.estimated ? "预估 " : ""}${intText(m.refundQty)}件 · ${usd(Math.abs(num(m.refundUsd)))}</span>${refundSource ? `<span class="finance-sub-num">${refundSource}</span>` : ""}</td>
           <td class="num">${pct(m.wfsFeeRate, 1)}</td>
           <td class="num">${pct(m.commissionRate, 1)}${commissionSource ? `<span class="finance-sub-num">${commissionSource}</span>` : ""}</td>
           <td class="num">${pct(m.adSpendRate, 1)}</td>
@@ -1522,20 +2390,23 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
           <div style="font:700 15px/1.3 var(--font-mono);color:var(--frost-ink)">${escapeHtml(detail.parentSku)}</div>
           ${detail.productName ? `<div style="margin:3px 0 6px;color:var(--steel-copy);font-size:12.5px">${escapeHtml(detail.productName)}</div>` : ""}
           <div class="finance-sku-tags">${metaTags}</div>
-          ${openInventory && detail.parentSku !== "未归属" ? '<button class="finance-detail-btn" type="button" data-finance-inventory="' + escapeHtml(detail.parentSku) + '">查看 SKU 库存</button>' : ""}
+          <div class="finance-drawer-actions">
+            ${openInventory && detail.parentSku !== "未归属" ? '<button class="finance-detail-btn" type="button" data-finance-inventory="' + escapeHtml(detail.parentSku) + '">查看 SKU 库存</button>' : ""}
+            ${clearanceButton}
+          </div>
         </div>
       </div>
 
       ${selected ? `
         <div class="finance-drawer-period">
-          <strong>${selection.selectedHasEstimate ? "当前区间利润（含预估）" : "当前区间财务毛利"} ${cny(selected.profitCny)}</strong>
-          <span>${escapeHtml(selectionLabel)} · ${intText(selected.salesQty)} 件 · ${usd(selected.salesRevenueUsd)}</span>
+          <strong>${isCustom ? "自定义区间毛利" : (selected.hasEstimatedData ? (selection.selectedAllEstimate ? "当前区间预估毛利" : "当前区间毛利（含预估）") : "当前区间财务毛利")} ${cny(selected.profitCny)}</strong>
+          <span>${escapeHtml(selectionLabel)} · ${isCustom || (selected.hasEstimatedData && selection.selectedAllEstimate) ? "已同步订单 " : "销量 "}${intText(selected.salesQty)} 件 · ${usd(selected.salesRevenueUsd)}</span>
         </div>
       ` : ""}
 
       <div class="finance-drawer-kpis">
-        <div class="finance-drawer-kpi"><span>${lt.finalizedOnly ? "正式累计销量" : "预估累计销量"}</span><strong>${intText(lt.salesQty)} 件</strong></div>
-        <div class="finance-drawer-kpi"><span>${lt.finalizedOnly ? "正式累计销售额" : "预估销售额"}</span><strong>${usd(lt.salesRevenueUsd)}</strong></div>
+        <div class="finance-drawer-kpi"><span>${lt.finalizedOnly ? "正式累计销量" : "未结账订单销量"}</span><strong>${intText(lt.salesQty)} 件</strong></div>
+        <div class="finance-drawer-kpi"><span>${lt.finalizedOnly ? "正式累计销售额" : "未结账订单销售额"}</span><strong>${usd(lt.salesRevenueUsd)}</strong></div>
         <div class="finance-drawer-kpi"><span>${lt.finalizedOnly ? "正式累计结算" : "预估结算"}</span><strong>${cnyShort(lt.netSettlementCny)}</strong></div>
         <div class="finance-drawer-kpi"><span>${lt.finalizedOnly ? "正式累计毛利" : "预估毛利"}</span><strong class="${profCls}">${cny(lt.profitCny)}</strong></div>
         <div class="finance-drawer-kpi"><span>${lt.finalizedOnly ? "正式综合利润率" : "预估利润率"}</span><strong class="${profCls}">${pct(lt.profitMargin, 2)}</strong></div>
@@ -1545,13 +2416,14 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
         <div class="finance-panel-head" style="margin-bottom:8px">
           <div>
             <h3 class="finance-panel-title" style="font-size:13.5px">月度毛利（¥）与利润率（%）走势</h3>
-            <p class="finance-panel-sub">${lt.estimatedMonthsCount > 0 ? "绿色为盈利、红色为亏损，斜纹柱为实时预估周期，折线为利润率" : "绿色为盈利、红色为亏损，折线为利润率（仅财务正式月份）"}</p>
+            <p class="finance-panel-sub">${lt.estimatedMonthsCount > 0 ? "绿色为盈利、红色为亏损，斜纹柱为未结账预估毛利，折线为利润率" : "绿色为盈利、红色为亏损，折线为利润率（仅财务正式月份）"}</p>
           </div>
         </div>
         <div class="finance-chart-wrap" id="financeDrawerChart" style="min-height:220px"></div>
       </div>
 
-      <div class="finance-table-scroll">
+      ${lt.estimatedMonthsCount > 0 ? '<p class="finance-panel-sub" id="financeDrawerSourceNote">未结账行按已同步订单统计销量与美元销售额，退款、净回款与毛利为预估。</p>' : ""}
+      <div class="finance-table-scroll" role="region" aria-label="款号账期利润明细" tabindex="0"${lt.estimatedMonthsCount > 0 ? ' aria-describedby="financeDrawerSourceNote"' : ""}>
         <table class="finance-table">
           <thead>
             <tr>
@@ -1575,7 +2447,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
           <tbody>${tableRows}</tbody>
           <tfoot>
             <tr>
-              <td>${lt.finalizedOnly ? `正式累计（${lt.monthsActive}月）` : `预估累计（${lt.monthsActive}月）`}</td>
+              <td>${lt.finalizedOnly ? `正式累计（${lt.monthsActive}月）` : `未结账合计（${lt.monthsActive}期）`}</td>
               <td class="num">${intText(lt.salesQty)}</td>
               <td class="num">${lt.salesQty > 0 ? usd(lt.avgSellingPriceUsd) : "—"}</td>
               <td class="num">${usd(lt.salesRevenueUsd)}</td>
@@ -1659,8 +2531,9 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
       const stroke = m.estimated
         ? `stroke="${pv >= 0 ? "#0b7d5f" : "#d0343a"}" stroke-width="1.1" stroke-dasharray="2.5 1.5"`
         : "";
+      const chartLabel = `${m.month}${m.estimated ? `（${pendingPeriodLabel(m.estimateStage)}）` : ""}，${m.estimated ? "预估毛利" : "毛利"} ${cny(m.profitCny)}，利润率 ${pct(m.profitMargin, 2)}`;
       bars += `
-        <g class="finance-chart-col" data-d-idx="${idx}">
+        <g class="finance-chart-col" tabindex="${idx === 0 ? "0" : "-1"}" role="graphics-symbol" aria-label="${escapeHtml(chartLabel)}" data-d-idx="${idx}">
           <rect class="fin-hit" x="${(padL + step * idx).toFixed(1)}" y="${padT}" width="${step.toFixed(1)}" height="${plotH + 14}" rx="3"/>
           <rect x="${(cx - barW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" ${stroke}/>
           ${showLbl ? `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="${m.estimated ? "#1655b8" : "#4f6180"}" font-weight="${m.estimated ? "700" : "500"}" font-size="10" font-family="var(--font-mono)">${m.estimated ? `${m.month.slice(5)}估` : m.month.slice(2)}</text>` : ""}
@@ -1672,7 +2545,7 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     const dots = pts.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.8" fill="#fff" stroke="${p.est ? "#1668d6" : "#a9710b"}" stroke-width="1.8" pointer-events="none"/>`).join("");
 
     wrap.innerHTML = `
-      <svg class="finance-drawer-chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <svg class="finance-drawer-chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="group" aria-label="款号月度毛利与利润率走势，可使用左右方向键浏览月份">
         ${svgHatchDefs("finDraw")}
         ${grid}${bars}
         <path d="${d}" fill="none" stroke="#a9710b" stroke-width="2" stroke-linejoin="round" pointer-events="none"/>
@@ -1682,37 +2555,61 @@ export function createFinanceView({ notify = () => {}, openInventory } = {}) {
     `;
 
     const tip = el("financeDrawerTooltip");
-    wrap.querySelectorAll(".finance-chart-col").forEach((col) => {
-      const m = months[Number(col.dataset.dIdx)];
-      col.addEventListener("mouseenter", () => {
+    const columns = Array.from(wrap.querySelectorAll(".finance-chart-col"));
+    columns.forEach((col) => {
+      const idx = Number(col.dataset.dIdx);
+      const m = months[idx];
+      const showTooltip = (event = null) => {
         if (!tip) return;
         const cls = num(m.profitCny) >= 0 ? "finance-num-pos" : "finance-num-neg";
         tip.innerHTML = `
-          <div class="tt-head"><span>${escapeHtml(m.month)}${m.estimated ? ' <span class="finance-tag est">预估</span>' : ""}</span><span class="tt-period">${escapeHtml(m.settlementPeriod || "")}</span></div>
-          <div class="tt-row"><span>销售额 / 销量</span><strong>${usd(m.salesRevenueUsd)} · ${intText(m.salesQty)}件</strong></div>
+          <div class="tt-head"><span>${escapeHtml(m.month)}${m.estimated ? ` <span class="finance-tag est">${pendingPeriodLabel(m.estimateStage)}</span>` : ""}</span><span class="tt-period">${escapeHtml(m.settlementPeriod || "")}</span></div>
+          <div class="tt-row"><span>${m.estimated ? "已同步订单" : "销售额 / 销量"}</span><strong>${usd(m.salesRevenueUsd)} · ${intText(m.salesQty)} 件</strong></div>
           <div class="tt-row"><span>${m.estimated ? "预估毛利" : "毛利"}</span><strong class="${cls}">${cny(m.profitCny)}</strong></div>
           <div class="tt-row"><span>${m.estimated ? "预估利润率" : "利润率"}</span><strong class="${cls}">${pct(m.profitMargin, 2)}</strong></div>
-          <div class="tt-row"><span>退款 / 广告</span><strong>${pct(m.unitRefundRate, 1)} / ${pct(m.adSpendRate, 1)}</strong></div>
+          <div class="tt-row"><span>${m.estimated ? "预估退款率 / 广告费率" : "退款率 / 广告费率"}</span><strong>${pct(m.unitRefundRate, 1)} / ${pct(m.adSpendRate, 1)}</strong></div>
         `;
         tip.hidden = false;
+        if (event) {
+          positionChartTooltipForEvent(wrap, tip, event);
+        } else {
+          positionChartTooltipForColumn(wrap, tip, col);
+        }
+      };
+      col.addEventListener("mouseenter", (event) => showTooltip(event));
+      col.addEventListener("focus", () => {
+        wrap.querySelector('.finance-chart-col[tabindex="0"]')?.setAttribute("tabindex", "-1");
+        col.setAttribute("tabindex", "0");
+        showTooltip();
       });
       col.addEventListener("mousemove", (event) => {
-        if (!tip || tip.hidden) return;
-        const rect = wrap.getBoundingClientRect();
-        const x = event.clientX - rect.left;
-        const y = event.clientY - rect.top;
-        const left = x + 14 + tip.offsetWidth > rect.width ? Math.max(4, x - tip.offsetWidth - 12) : x + 12;
-        tip.style.left = `${left}px`;
-        tip.style.top = `${Math.max(4, y - 20)}px`;
+        positionChartTooltipForEvent(wrap, tip, event);
       });
-      col.addEventListener("mouseleave", () => { if (tip) tip.hidden = true; });
+      col.addEventListener("mouseleave", () => {
+        if (tip && document.activeElement !== col) tip.hidden = true;
+      });
+      col.addEventListener("blur", () => {
+        if (tip) tip.hidden = true;
+      });
+      col.addEventListener("keydown", (event) => {
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          columns[idx + (event.key === "ArrowLeft" ? -1 : 1)]?.focus();
+        }
+      });
     });
   }
 
   return {
     load(force = false) {
       bindEventsOnce();
-      if (!state.data || force) {
+      if (state.viewMode === "custom") {
+        if (!state.customData || force) {
+          loadCustomRange();
+        } else {
+          updatePageMetaText();
+        }
+      } else if (!state.data || force) {
         loadRange(state.startMonth, state.endMonth);
       } else {
         updatePageMetaText();

@@ -3,6 +3,10 @@ package com.ai.walmartads.returns.application;
 import com.ai.walmartads.common.WalmartImageUrl;
 import com.ai.walmartads.product.application.ProfitAssumptionRepository;
 import com.ai.walmartads.workspace.WorkspaceContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -27,7 +31,9 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class ReturnAnalyticsService {
 
-    private static final long CACHE_TTL_NANOS = Duration.ofMinutes(5).toNanos();
+    private static final Logger LOG = LoggerFactory.getLogger(ReturnAnalyticsService.class);
+
+    private static final long CACHE_TTL_NANOS = Duration.ofHours(1).toNanos();
 
     private static final String RETURN_CTE = ReturnQuerySupport.ACTIVE_RETURN_CTE + """
             , current_mapping as (
@@ -66,13 +72,25 @@ public class ReturnAnalyticsService {
 
     private final NamedParameterJdbcTemplate jdbc;
     private final ProfitAssumptionRepository profitAssumptionRepository;
-    private final Map<PayloadCacheKey, PayloadCacheEntry> payloadCache = new ConcurrentHashMap<>();
+    private final Map<Long, WorkspacePayloadCache> payloadCache = new ConcurrentHashMap<>();
     private final Map<Long, CumulativeCacheEntry> cumulativeCache = new ConcurrentHashMap<>();
 
-    private record PayloadCacheKey(long workspaceId, String month) {
+    private static final class WorkspacePayloadCache {
+        private CachedHistory latest;
     }
 
-    private record PayloadCacheEntry(ReturnPayload payload, long expiresAtNanos) {
+    private record CachedHistory(ReturnHistory history, Map<String, ReturnPayload> months, long expiresAtNanos) {
+    }
+
+    private record ReturnHistory(
+            Bounds bounds,
+            List<ParentMonthlyRow> parentTrend,
+            Set<String> catalogParents,
+            Map<String, SkuTotal> skuTotals,
+            Map<String, ParentTotal> parentTotals,
+            List<MonthlyRow> trend,
+            AccountSummary accountSummary
+    ) {
     }
 
     private record CumulativeCacheEntry(Map<String, Double> rates, boolean hasData, long expiresAtNanos) {
@@ -90,7 +108,7 @@ public class ReturnAnalyticsService {
         WorkspaceContext.current()
                 .map(com.ai.walmartads.workspace.WorkspacePrincipal::workspaceId)
                 .ifPresentOrElse(workspaceId -> {
-                    payloadCache.keySet().removeIf(key -> key.workspaceId() == workspaceId);
+                    payloadCache.remove(workspaceId);
                     cumulativeCache.remove(workspaceId);
                 }, () -> {
                     payloadCache.clear();
@@ -105,26 +123,55 @@ public class ReturnAnalyticsService {
     }
 
     public ReturnPayload load(String requestedMonth) {
-        long workspaceId = currentWorkspaceId();
-        String normalizedMonth = requestedMonth == null ? "" : requestedMonth.trim();
-        PayloadCacheKey cacheKey = new PayloadCacheKey(workspaceId, normalizedMonth);
-        long now = System.nanoTime();
-        PayloadCacheEntry cached = payloadCache.get(cacheKey);
-        if (cached != null && cached.expiresAtNanos() > now) {
-            return cached.payload();
+        WorkspacePayloadCache cache = payloadCache.computeIfAbsent(currentWorkspaceId(), id -> new WorkspacePayloadCache());
+        CachedHistory snapshot;
+        synchronized (cache) {
+            if (cache.latest == null || cache.latest.expiresAtNanos() <= System.nanoTime()) {
+                cache.latest = new CachedHistory(loadHistory(), new ConcurrentHashMap<>(),
+                        System.nanoTime() + CACHE_TTL_NANOS);
+            }
+            snapshot = cache.latest;
         }
+        if (snapshot.history().bounds() == null) return emptyPayload();
+        YearMonth selected = parseMonth(requestedMonth, snapshot.history().bounds().latestReportMonth());
+        return snapshot.months().computeIfAbsent(selected.toString(), month -> loadMonth(snapshot.history(), selected));
+    }
+
+    /**
+     * Best-effort warm-up so the first visit after an application restart does not
+     * pay the full historical aggregation cost. A failed warm-up is harmless.
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void warmLatestMonth() {
+        Thread worker = new Thread(() -> {
+            try {
+                Thread.sleep(10_000L);
+                load(null);
+                LOG.info("Return history cache warmed");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException exception) {
+                LOG.warn("Return history cache warm-up failed", exception);
+            }
+        }, "return-cache-warmup");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private ReturnHistory loadHistory() {
         Bounds bounds = loadBounds();
         if (bounds == null) {
-            ReturnPayload empty = emptyPayload();
-            payloadCache.put(cacheKey, new PayloadCacheEntry(empty, now + CACHE_TTL_NANOS));
-            return empty;
+            return new ReturnHistory(null, List.of(), Set.of(), Map.of(), Map.of(), List.of(), null);
         }
-        YearMonth selected = parseMonth(requestedMonth, bounds.latestReportMonth());
-        PayloadCacheKey resolvedKey = new PayloadCacheKey(workspaceId, selected.toString());
-        PayloadCacheEntry resolvedCached = payloadCache.get(resolvedKey);
-        if (resolvedCached != null && resolvedCached.expiresAtNanos() > now) {
-            return resolvedCached.payload();
-        }
+        List<ParentMonthlyRow> parentTrend = loadParentTrend(bounds);
+        Set<String> catalogParents = new LinkedHashSet<>();
+        parentTrend.forEach(row -> catalogParents.add(row.parentSku()));
+        return new ReturnHistory(bounds, parentTrend, catalogParents,
+                loadSkuTotals(bounds), loadParentTotals(bounds), loadTrend(bounds), loadAccountSummary(bounds));
+    }
+
+    private ReturnPayload loadMonth(ReturnHistory history, YearMonth selected) {
+        Bounds bounds = history.bounds();
         LocalDate start = selected.atDay(1);
         LocalDate end = selected.atEndOfMonth();
         MapSqlParameterSource window = new MapSqlParameterSource()
@@ -132,29 +179,22 @@ public class ReturnAnalyticsService {
                 .addValue("end", end);
 
         Summary summary = loadSummary(window);
-        List<ParentMonthlyRow> parentTrend = loadParentTrend(bounds);
-        Set<String> catalogParents = new LinkedHashSet<>();
-        parentTrend.forEach(row -> catalogParents.add(row.parentSku()));
-        Map<String, SkuTotal> skuTotals = loadSkuTotals(bounds);
-        List<SkuRow> skuRows = withSkuTotals(loadSkuRows(window), skuTotals).stream()
-                .filter(row -> catalogParents.contains(row.parentSku()))
+        List<SkuRow> skuRows = withSkuTotals(loadSkuRows(window), history.skuTotals()).stream()
+                .filter(row -> history.catalogParents().contains(row.parentSku()))
                 .toList();
-        Map<String, ParentTotal> parentTotals = loadParentTotals(bounds);
-        List<ParentRow> parentRows = parentRows(skuRows, parentTotals);
+        List<ParentRow> parentRows = parentRows(skuRows, history.parentTotals());
         List<ParentBreakdown> parentBreakdowns = parentBreakdowns(skuRows);
         List<DetailRow> details = loadDetails(window).stream()
-                .filter(row -> catalogParents.contains(row.parentSku()))
+                .filter(row -> history.catalogParents().contains(row.parentSku()))
                 .toList();
         List<BreakdownRow> reasons = breakdown(details, DetailRow::returnReason);
         List<BreakdownRow> statuses = breakdown(details, DetailRow::currentStatus);
         List<BreakdownRow> channels = breakdown(details, DetailRow::channel);
         List<BreakdownRow> refundModes = breakdown(details, DetailRow::refundMode);
         List<BreakdownRow> coveredBy = breakdown(details, DetailRow::refundCoveredBy);
-        List<MonthlyRow> trend = loadTrend(bounds);
-        AccountSummary accountSummary = loadAccountSummary(bounds);
         Map<String, BigDecimal> manualRefundRates = manualRefundRates();
 
-        ReturnPayload payload = new ReturnPayload(
+        return new ReturnPayload(
                 new Meta(
                         bounds.firstMonth().toString(),
                         bounds.latestMonth().toString(),
@@ -169,9 +209,9 @@ public class ReturnAnalyticsService {
                         "Return Invoice Status = RETURN_INVOICED"
                 ),
                 summary,
-                accountSummary,
-                trend,
-                parentTrend,
+                history.accountSummary(),
+                history.trend(),
+                history.parentTrend(),
                 parentRows,
                 skuRows,
                 parentBreakdowns,
@@ -183,10 +223,6 @@ public class ReturnAnalyticsService {
                 details,
                 manualRefundRates
         );
-        PayloadCacheEntry entry = new PayloadCacheEntry(payload, now + CACHE_TTL_NANOS);
-        payloadCache.put(cacheKey, entry);
-        payloadCache.put(resolvedKey, entry);
-        return payload;
     }
 
     /**
@@ -208,13 +244,13 @@ public class ReturnAnalyticsService {
                 .addValue("reportStart", bounds.reportStartMonth().atDay(1))
                 .addValue("reportEnd", bounds.reportEndMonth().atEndOfMonth());
         Map<String, Object> returns = jdbc.queryForMap(
-                RETURN_CTE + """
+                ReturnQuerySupport.ACTIVE_RETURN_CTE + """
                         select coalesce(sum(quantity), 0) as requested_units,
                                coalesce(sum(case when current_status = 'RETURN_INVOICED'
                                                  then quantity else 0 end), 0) as completed_units,
                                coalesce(sum(case when current_status = 'RETURN_INVOICED'
                                                  then total_refund_amount else 0 end), 0) as refund_amount
-                          from return_rows
+                          from active_return_rows
                          where report_month between :reportStart and :reportEnd
                         """,
                 period
@@ -267,7 +303,7 @@ public class ReturnAnalyticsService {
 
     private Bounds loadBounds() {
         Map<String, Object> row = jdbc.queryForMap(
-                RETURN_CTE + """
+                ReturnQuerySupport.ACTIVE_RETURN_CTE + """
                         select min(request_date) as first_date,
                                max(request_date) as latest_date,
                                max(report_month) as latest_report_month,
@@ -275,7 +311,7 @@ public class ReturnAnalyticsService {
                                max(report_month) as report_end_month,
                                group_concat(distinct date_format(report_month, '%Y-%m')
                                             order by report_month separator ',') as report_months
-                          from return_rows
+                          from active_return_rows
                         """,
                 new MapSqlParameterSource()
         );
@@ -543,7 +579,7 @@ public class ReturnAnalyticsService {
     private List<MonthlyRow> loadTrend(Bounds bounds) {
         Map<String, MonthlyAccumulator> months = new LinkedHashMap<>();
         jdbc.queryForList(
-                RETURN_CTE + """
+                ReturnQuerySupport.ACTIVE_RETURN_CTE + """
                         select date_format(request_date, '%Y-%m') as month,
                                sum(quantity) as requested_units,
                                sum(case when current_status = 'RETURN_INVOICED'
@@ -555,7 +591,7 @@ public class ReturnAnalyticsService {
                                         then quantity else 0 end) as pending_units,
                                sum(case when current_status = 'RETURN_INVOICED'
                                         then total_refund_amount else 0 end) as refund_amount
-                          from return_rows
+                          from active_return_rows
                          group by date_format(request_date, '%Y-%m')
                          order by month
                         """,

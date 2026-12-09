@@ -1,5 +1,6 @@
 package com.ai.walmartads.inventory.application;
 
+import com.ai.walmartads.importing.domain.ShipmentRecord;
 import com.ai.walmartads.workspace.WorkspaceContext;
 import com.ai.walmartads.workspace.WorkspacePrincipal;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,6 +14,7 @@ import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -189,7 +191,7 @@ class LingxingWfsShipmentServiceTest {
     }
 
     @Test
-    void mcpCutoverKeepsOldSnapshotAndCountsOnlyOpenTransit() throws Exception {
+    void mcpCutoverRetiresLegacyRowsKeepsOneMcpBackupAndCountsOnlyOpenTransit() throws Exception {
         seedOpenConnector();
         var snapshot = (ArrayNode) objectMapper.readTree("""
                 [
@@ -200,17 +202,25 @@ class LingxingWfsShipmentServiceTest {
                    "cargoListGoodsDetailResponses":[{"sku":"PNK-NEW","diffOfDeclareAndSign":4}]}
                 ]
                 """);
-        var result = service.replaceFromMcp(snapshot, "store-7", LocalDateTime.now());
+        LocalDateTime syncedAt = LocalDateTime.now();
+        var result = service.replaceFromMcp(snapshot, "store-7", syncedAt);
         assertThat(result.source()).isEqualTo("LINGXING_MCP");
         assertThat(result.importedRows()).isEqualTo(2);
         assertThat(result.transitUnits()).isEqualByComparingTo("4");
         assertThat(service.status().activeSource()).isEqualTo("LINGXING_MCP");
         assertThat(service.status().transitUnits()).isEqualByComparingTo("4");
-        assertThat(jdbc.queryForObject("select current_version from wm_ads_shipment_record where source_type='PROJECT_CONNECTOR'",
-                Boolean.class)).isFalse();
+        assertThat(jdbc.queryForObject("select count(*) from wm_ads_shipment_record where source_type='PROJECT_CONNECTOR'",
+                Integer.class)).isZero();
         assertThat(jdbc.queryForObject("select raw_payload from wm_ads_shipment_record where shipment_no='NEW'", String.class))
                 .contains("PIN-TEST", "入库订单编号");
         verify(events).publishEvent(new WfsShipmentsSyncedEvent(7L));
+        service.replaceFromMcp(snapshot, "store-7", syncedAt.plusSeconds(1));
+        service.replaceFromMcp(snapshot, "store-7", syncedAt.plusSeconds(2));
+        assertThat(jdbc.queryForObject("""
+                select count(*) from wm_ads_shipment_record
+                 where source_type='LINGXING_MCP' and current_version=false
+                """, Integer.class)).isEqualTo(2);
+        assertThat(service.status().itemCount()).isEqualTo(2);
     }
 
     @Test
@@ -227,6 +237,50 @@ class LingxingWfsShipmentServiceTest {
                 .hasMessageContaining("此前有未签收量");
         assertThat(service.status().activeSource()).isEqualTo("PROJECT_CONNECTOR");
         assertThat(service.status().transitUnits()).isEqualByComparingTo("8");
+    }
+
+    @Test
+    void freshMcpRejectsEvenACompleteFallbackAndDoesNotDeactivateAnything() {
+        seedMcp(7, LocalDateTime.now().minusHours(6), true);
+        assertThatThrownBy(() -> service.validateFallbackUpload(List.of(fallback("OPEN", "PNK-OLD", "已发货"))))
+                .hasMessageContaining("近 12 小时");
+        assertThat(service.status().activeSource()).isEqualTo("LINGXING_MCP");
+        assertThat(service.status().transitUnits()).isEqualByComparingTo("8");
+    }
+
+    @Test
+    void staleMcpRequiresAllOpenItemsOrExplicitClosureAndRejectsDuplicateRows() {
+        seedMcp(7, LocalDateTime.now().minusHours(13), true);
+        seedMcp(8, LocalDateTime.now(), true);
+        var matching = fallback("open", "pnk-old", "已发货");
+        assertThatThrownBy(() -> service.validateFallbackUpload(List.of()))
+                .hasMessageContaining("没有有效 SKU");
+        assertThatThrownBy(() -> service.validateFallbackUpload(List.of(fallback("OPEN", "PNK-NEW", "已发货"))))
+                .hasMessageContaining("缺少 1 条");
+        assertThatThrownBy(() -> service.validateFallbackUpload(List.of(matching, fallback("OPEN", "PNK-OLD", "已发货"))))
+                .hasMessageContaining("重复");
+        service.validateFallbackUpload(List.of(matching));
+        service.validateFallbackUpload(List.of(fallback("OPEN", "PNK-DIFFERENT", "已完成")));
+        assertThat(service.status().transitUnits()).isEqualByComparingTo("8");
+    }
+
+    @Test
+    void recentMcpStillBlocksFallbackIfAnotherSourcePreviouslyDeactivatedIt() {
+        seedMcp(7, LocalDateTime.now(), false);
+        assertThatThrownBy(() -> service.validateFallbackUpload(List.of(fallback("OPEN", "PNK-OLD", "已发货"))))
+                .hasMessageContaining("近 12 小时");
+    }
+
+    private static ShipmentRecord fallback(String shipmentNo, String sku, String status) {
+        return new ShipmentRecord(null, shipmentNo, status, null, sku, null, BigDecimal.valueOf(8), "{}");
+    }
+
+    private void seedMcp(long workspaceId, LocalDateTime syncedAt, boolean active) {
+        jdbc.update("""
+                insert into wm_ads_shipment_record (workspace_id, source_type, synced_at, current_version, shipment_no,
+                    local_status, sku, receipt_difference, raw_payload, created_at)
+                values (?, 'LINGXING_MCP', ?, ?, 'OPEN', '已发货', 'PNK-OLD', 8, '{}', ?)
+                """, workspaceId, syncedAt, active, syncedAt);
     }
 
     private void seedOpenConnector() {

@@ -11,6 +11,8 @@ import com.ai.walmartads.importing.domain.ImportFile;
 import com.ai.walmartads.importing.repository.ImportBatchRepository;
 import com.ai.walmartads.importing.repository.ImportFileRepository;
 import com.ai.walmartads.shared.api.ApiResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -33,6 +35,8 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/imports")
 public class ImportController {
+
+    private static final Logger log = LoggerFactory.getLogger(ImportController.class);
 
     private final ImportService importService;
     private final FileImportProcessor fileImportProcessor;
@@ -62,14 +66,20 @@ public class ImportController {
 
     @PostMapping(value = "/products/preview", consumes = "multipart/form-data")
     public ApiResponse<ProductImportPreviewService.Preview> previewProducts(
-            @RequestParam("file") MultipartFile file
+            @RequestParam("file") List<MultipartFile> files
     ) throws IOException {
-        UploadData upload = productUpload(file);
-        if (ownershipService != null) {
-            ownershipService.verifyUploadedWorkbook(upload.content(), ImportSource.PRODUCT, upload.fileName());
+        if (files == null || files.isEmpty()) {
+            throw new IllegalArgumentException("请选择产品上传表");
         }
-        ProductImportPreviewService.Preview preview = productImportPreviewService.preview(
-                upload.fileName(), upload.content());
+        List<ProductImportPreviewService.UploadWorkbook> uploads = new ArrayList<>(files.size());
+        for (MultipartFile file : files) {
+            UploadData upload = productUpload(file);
+            if (ownershipService != null) {
+                ownershipService.verifyUploadedWorkbook(upload.content(), ImportSource.PRODUCT, upload.fileName());
+            }
+            uploads.add(new ProductImportPreviewService.UploadWorkbook(upload.fileName(), upload.content()));
+        }
+        ProductImportPreviewService.Preview preview = productImportPreviewService.preview(uploads);
         String message = preview.canConfirm()
                 ? "产品差异已生成，请核对后确认导入"
                 : "产品表存在冲突，修正后才能导入";
@@ -97,7 +107,7 @@ public class ImportController {
         if (files == null || files.isEmpty()) {
             throw new IllegalArgumentException("请选择要上传的工作簿");
         }
-        if (sourceValues == null || sourceValues.size() != files.size()) {
+        if (sourceValues == null || (sourceValues.size() != files.size() && sourceValues.size() != 1)) {
             throw new IllegalArgumentException("导入类型数量与文件数量不匹配");
         }
         List<ImportService.FileResult> allFiles = new ArrayList<>();
@@ -106,19 +116,54 @@ public class ImportController {
         Long firstBatchId = null;
         StringBuilder detail = new StringBuilder();
         for (int i = 0; i < files.size(); i++) {
+            String sourceValue = sourceValues.size() == 1 ? sourceValues.getFirst() : sourceValues.get(i);
             try {
-                ImportService.ImportRunResult one = importOne(sourceValues.get(i), files.get(i));
+                ImportService.ImportRunResult one = importOne(sourceValue, files.get(i));
                 if (firstBatchId == null) firstBatchId = one.batchId();
                 allFiles.addAll(one.files());
                 ok++;
             } catch (Exception exception) {
                 failed++;
                 String name = files.get(i).getOriginalFilename();
-                detail.append(String.format("「%s」失败：%s；", name == null ? "未命名文件" : name, exception.getMessage()));
+                String safeName = name == null || name.isBlank() ? "未命名文件" : name;
+                log.warn("Workspace upload failed for file={} source={}: {}", safeName, sourceValue, exception.getMessage(), exception);
+                allFiles.add(ImportService.FileResult.failed(Path.of(safeName), sourceValue, exception.getMessage()));
+                detail.append(String.format("「%s」失败：%s；", safeName, exception.getMessage()));
             }
         }
-        String message = String.format("批量导入完成：成功 %d 个文件，失败 %d 个。%s", ok, failed, detail);
+        String summaryHint = summarizeReturnBatch(allFiles);
+        String message = String.format("批量导入完成：成功 %d 个文件，失败 %d 个。%s%s", ok, failed, summaryHint, detail);
         return ApiResponse.ok(message, new ImportService.ImportRunResult(firstBatchId, "OK", message, allFiles));
+    }
+
+    private static String summarizeReturnBatch(List<ImportService.FileResult> files) {
+        List<com.ai.walmartads.importing.application.ReturnImportSummary> summaries = files.stream()
+                .map(ImportService.FileResult::returnSummary)
+                .filter(s -> s != null)
+                .toList();
+        if (summaries.isEmpty()) {
+            return "";
+        }
+        long newMonths = summaries.stream()
+                .filter(s -> com.ai.walmartads.importing.application.ReturnImportSummary.MODE_NEW.equals(s.mode()))
+                .count();
+        long updatedMonths = summaries.stream()
+                .filter(s -> com.ai.walmartads.importing.application.ReturnImportSummary.MODE_UPDATED.equals(s.mode()))
+                .count();
+        long unchangedMonths = summaries.stream()
+                .filter(s -> com.ai.walmartads.importing.application.ReturnImportSummary.MODE_UNCHANGED.equals(s.mode()))
+                .count();
+        int totalQtyDelta = summaries.stream()
+                .mapToInt(com.ai.walmartads.importing.application.ReturnImportSummary::invoicedQtyDelta)
+                .sum();
+        List<String> parts = new ArrayList<>();
+        if (newMonths > 0) parts.add("新增 " + newMonths + " 个月");
+        if (updatedMonths > 0) parts.add("覆盖更新 " + updatedMonths + " 个月");
+        if (unchangedMonths > 0) parts.add("无变化跳过 " + unchangedMonths + " 个月");
+        String deltaText = totalQtyDelta == 0 ? "实退件数无变化"
+                : ("实退件数合计 " + (totalQtyDelta > 0 ? "+" : "") + totalQtyDelta + " 件");
+        parts.add(deltaText);
+        return "月度退款：" + String.join("，", parts) + "。";
     }
 
     private ImportService.ImportRunResult importOne(String sourceValue, MultipartFile file) throws IOException {

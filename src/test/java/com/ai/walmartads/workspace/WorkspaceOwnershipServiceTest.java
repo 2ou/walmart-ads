@@ -7,17 +7,20 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.io.OutputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.matches;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -72,7 +75,6 @@ class WorkspaceOwnershipServiceTest {
                 org.mockito.ArgumentMatchers.<Object>any(),
                 org.mockito.ArgumentMatchers.<Object>any(),
                 org.mockito.ArgumentMatchers.<Object>any(),
-                org.mockito.ArgumentMatchers.<Object>any(),
                 org.mockito.ArgumentMatchers.<Object>any());
     }
 
@@ -92,7 +94,47 @@ class WorkspaceOwnershipServiceTest {
 
         verify(jdbc).update(anyString(), eq(1L), eq("PRODUCT"), eq("foreign.xlsx"),
                 eq("ABC001-Blue-M-WFS"), org.mockito.ArgumentMatchers.contains("允许前缀"),
-                isNull(), isNull());
+                matches("[a-f0-9]{64}"));
+    }
+
+    @Test
+    void separatesKnownForeignOwnershipFromUnknownIdentifiers() {
+        var scope = new WorkspaceOwnershipService.OwnershipScope(List.of("PNK"), List.of("PNKX", "ABC"),
+                Set.of("PINKSIR"), Set.of("PINKSIRWEST", "OTHER"));
+        assertEquals(WorkspaceOwnershipService.Ownership.CURRENT, scope.sku("PNK001", "PNK001-XL"));
+        assertEquals(WorkspaceOwnershipService.Ownership.OTHER_WORKSPACE, scope.sku("PNKX01"));
+        assertEquals(WorkspaceOwnershipService.Ownership.OTHER_WORKSPACE, scope.sku("ABC001", "PNK001"));
+        assertEquals(WorkspaceOwnershipService.Ownership.UNRESOLVED, scope.sku("NO001"));
+        assertEquals(WorkspaceOwnershipService.Ownership.CURRENT, scope.account("PINKSIR - US"));
+        assertEquals(WorkspaceOwnershipService.Ownership.OTHER_WORKSPACE, scope.account("PINKSIR-WEST"));
+        assertEquals(WorkspaceOwnershipService.Ownership.UNRESOLVED, scope.account("P"));
+        assertEquals(WorkspaceOwnershipService.Ownership.UNRESOLVED, scope.account(null));
+    }
+
+    @Test
+    void repeatsUpdateTheSameAuditWithoutWritingTheRawPayload() {
+        var actual = new JdbcTemplate(new DriverManagerDataSource(
+                "jdbc:h2:mem:audit_dedup;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", ""));
+        actual.execute("""
+                create table wm_ads_workspace_unassigned_record (
+                    id bigint auto_increment primary key, workspace_id bigint not null,
+                    source_type varchar(64) not null, source_key varchar(500),
+                    identifiers varchar(2000), reason varchar(1000), raw_payload clob,
+                    status varchar(24) default 'PENDING', created_at timestamp default current_timestamp,
+                    dedupe_key char(64), last_seen_at timestamp, seen_count bigint default 1,
+                    unique(workspace_id, source_type, dedupe_key)
+                )
+                """);
+        var audits = new WorkspaceOwnershipService(actual);
+        audits.auditUnresolved("SUPPLY_CHAIN_LOGISTICS", "logistics|111", "UNKNOWN");
+        audits.auditUnresolved("SUPPLY_CHAIN_LOGISTICS", "logistics|111", "changed identifying label");
+        var rows = audits.currentPending();
+        assertEquals(1, rows.size());
+        assertEquals(2L, rows.getFirst().seenCount());
+        assertEquals("UNKNOWN", rows.getFirst().identifiers());
+        assertEquals(0, actual.queryForObject("""
+                select count(*) from wm_ads_workspace_unassigned_record where raw_payload is not null
+                """, Integer.class));
     }
 
     @Test

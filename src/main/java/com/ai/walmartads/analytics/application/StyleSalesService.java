@@ -107,10 +107,26 @@ public class StyleSalesService {
                 .map(r -> new StyleRank(r.style(), r.imageUrl(), r.totalQty(), grand > 0 ? r.totalQty() / grand : 0))
                 .toList();
 
+        int catalogStyleCount = countCatalogActiveStyles();
+
         return new StyleSalesPayload(
                 start, end, window,
                 dates.stream().map(LocalDate::toString).toList(),
-                rankingWithShare, topStyles, series, grand);
+                rankingWithShare, topStyles, series, grand, catalogStyleCount);
+    }
+
+    /**
+     * 产品库在售款数：产品库中全部 current_version = true 的有效父 SKU 数量。
+     */
+    private int countCatalogActiveStyles() {
+        Integer count = jdbc.getJdbcTemplate().queryForObject("""
+                select count(distinct upper(parent_sku))
+                  from wm_ads_product_record
+                 where current_version = true
+                   and parent_sku is not null
+                   and parent_sku <> ''
+                """, Integer.class);
+        return count == null ? 0 : count;
     }
 
     /**
@@ -166,7 +182,8 @@ public class StyleSalesService {
             List<StyleRank> ranking,
             List<String> topStyles,
             Map<String, List<Double>> series,
-            double grandTotal
+            double grandTotal,
+            int catalogStyleCount
     ) {
     }
 

@@ -534,7 +534,13 @@ html[data-embedded="true"] .workbench-settings .settings-sidebar nav button.is-a
   box-shadow: var(--wb-sheet-shadow);
 }
 
+.workbench dialog:modal {
+  overscroll-behavior: contain;
+}
+
 .workbench dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
   background: rgba(29, 29, 31, 0.32);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
@@ -556,3 +562,41 @@ html[data-embedded="true"] .workbench-settings .settings-sidebar nav button.is-a
   background: #e5e5ea;
   color: var(--wb-ink);
 }
+
+/* 库存总览款号列表：与财务利润表一致的固定表头、固定款号列与固定合计行 */
+#view-inventory .inventory-style-scroll {
+  max-inline-size: 100%;
+  max-block-size: min(72vh, 780px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+#view-inventory .inventory-style-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--wb-inset);
+}
+
+#view-inventory .inventory-style-scroll tfoot td {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--wb-inset);
+  border-block-start: 1.5px solid var(--wb-hairline);
+  color: var(--wb-ink);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#view-inventory .inventory-style-scroll :is(th, td):first-child:not([colspan]) {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--wb-surface);
+  box-shadow: 1px 0 var(--wb-hairline);
+}
+
+#view-inventory .inventory-style-scroll thead th:first-child { z-index: 4; }
+#view-inventory .inventory-style-scroll tfoot td:first-child { z-index: 3; background: var(--wb-inset); }
+#view-inventory .inventory-style-scroll tbody tr:hover td:first-child { background: #f5f9ff; }

@@ -3,6 +3,7 @@ package com.ai.walmartads.supplychain;
 import com.ai.walmartads.config.SupplyChainProperties;
 import com.ai.walmartads.workspace.WorkspaceContext;
 import com.ai.walmartads.workspace.WorkspaceOwnershipService;
+import com.ai.walmartads.workspace.WorkspaceOwnershipService.Ownership;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -11,9 +12,9 @@ import org.springframework.stereotype.Service;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -28,6 +29,7 @@ public class SupplyChainSyncService {
      * cron 空转过去」导致物流/生产数据整天不更新的问题。
      */
     private static final Duration STALE_AFTER = Duration.ofHours(20);
+    private static final int MAX_UNRESOLVED_AUDIT_CASES_PER_RUN = 100;
 
     private final SupplyChainProperties properties;
     private final SupplyChainClient client;
@@ -67,6 +69,7 @@ public class SupplyChainSyncService {
         }
         long started = System.currentTimeMillis();
         long runId = 0;
+        OwnershipAudit audit = new OwnershipAudit();
         try {
             runId = store.startRun(triggeredBy);
             if (!client.configured()) {
@@ -91,24 +94,28 @@ public class SupplyChainSyncService {
             if (!deliverySheets.isEmpty() && rawDeliveryDetails.isEmpty()) {
                 throw new IllegalStateException("发货单存在但 SKU 明细为空，已拒绝覆盖上一版快照");
             }
+            var scope = ownership.supplyScope();
             List<SupplyChainDeliveryDetail> mappedDeliveries = mapper.deliveries(rawDeliveryDetails);
             if (!rawDeliveryDetails.isEmpty() && mappedDeliveries.isEmpty()) {
                 throw new IllegalStateException("发货单明细未解析出任何 SKU，已拒绝覆盖上一版快照");
             }
             List<SupplyChainDeliveryDetail> deliveries = mappedDeliveries.stream()
-                    .filter(row -> keepDelivery(row))
+                    .filter(row -> audit.keep(scope.sku(row.styleNo(), row.sku()), "SUPPLY_CHAIN_DELIVERY",
+                            row.sourceKey(), row.styleNo(), row.sku()))
                     .toList();
             List<SupplyChainOrder> mappedOrders = mapper.orders(rawOrders);
             List<SupplyChainOrder> orders = mappedOrders.stream()
-                    .filter(row -> keepOrder(row))
+                    .filter(row -> audit.keep(scope.sku(row.styleNo()), "SUPPLY_CHAIN_ORDER", row.sourceKey(), row.styleNo()))
                     .toList();
             List<SupplyChainProductionOrder> mappedProduction = mapper.productionOrders(rawProduction, deliveries);
             List<SupplyChainProductionOrder> production = mappedProduction.stream()
-                    .filter(row -> keepProduction(row))
+                    .filter(row -> audit.keep(scope.sku(row.styleNo(), row.sku()), "SUPPLY_CHAIN_PRODUCTION",
+                            row.sourceKey(), row.styleNo(), row.sku()))
                     .toList();
             List<SupplyChainLogisticsRegister> mappedLogistics = mapper.logisticsRegisters(rawLogistics);
             List<SupplyChainLogisticsRegister> logistics = mappedLogistics.stream()
-                    .filter(row -> keepLogistics(row))
+                    .filter(row -> audit.keep(scope.account(row.accountNumber()), "SUPPLY_CHAIN_LOGISTICS",
+                            row.sourceKey(), row.accountNumber()))
                     .toList();
             if (!rawOrders.isEmpty() && mappedOrders.isEmpty()) {
                 throw new IllegalStateException("生产订单未解析出有效记录，已拒绝覆盖上一版快照");
@@ -119,21 +126,26 @@ public class SupplyChainSyncService {
             if (!rawLogistics.isEmpty() && mappedLogistics.isEmpty()) {
                 throw new IllegalStateException("物流信息登记未解析出有效记录，已拒绝覆盖上一版快照");
             }
+            if (orders.isEmpty() && production.isEmpty() && deliveries.isEmpty() && logistics.isEmpty()
+                    && (audit.otherWorkspace > 0 || audit.unresolved > 0)) {
+                throw new IllegalStateException("本轮供应链数据全被归属规则过滤，已保留上一版快照");
+            }
             LocalDateTime snapshotAt = LocalDateTime.now();
             store.replaceSnapshot(orders, production, deliveries, logistics, snapshotAt);
             events.publishEvent(new SupplyChainSyncedEvent(logistics.size()));
             long duration = System.currentTimeMillis() - started;
             store.finishRun(runId, "SUCCESS", orders.size(), production.size(), deliverySheets.size(),
-                    deliveries.size(), logistics.size(), duration, null);
-            log.info("供应链四类数据同步完成：生产订单={}，生产SKU={}，发货单={}，发货SKU={}，物流登记={}，耗时={}ms",
-                    orders.size(), production.size(), deliverySheets.size(), deliveries.size(), logistics.size(), duration);
+                    deliveries.size(), logistics.size(), duration, null, audit.otherWorkspace, audit.unresolved);
+            log.info("供应链同步完成：订单={}，生产SKU={}，发货单={}，发货SKU={}，物流={}，其他店铺已过滤={}，待归属已过滤={}，耗时={}ms",
+                    orders.size(), production.size(), deliverySheets.size(), deliveries.size(), logistics.size(),
+                    audit.otherWorkspace, audit.unresolved, duration);
             return new SyncSummary("SUCCESS", orders.size(), production.size(), deliverySheets.size(),
                     deliveries.size(), logistics.size(), duration, null, snapshotAt);
         } catch (Exception exception) {
             long duration = System.currentTimeMillis() - started;
             String message = truncate(rootMessage(exception));
             if (runId > 0) {
-                store.finishRun(runId, "FAILED", 0, 0, 0, 0, 0, duration, message);
+                store.finishRun(runId, "FAILED", 0, 0, 0, 0, 0, duration, message, audit.otherWorkspace, audit.unresolved);
             }
             log.error("供应链四类数据同步失败：{}", message);
             return new SyncSummary("FAILED", 0, 0, 0, 0, 0, duration, message, LocalDateTime.now());
@@ -146,46 +158,27 @@ public class SupplyChainSyncService {
         return store.recoverAbandonedRuns();
     }
 
-    private boolean keepDelivery(SupplyChainDeliveryDetail row) {
-        if (ownership.belongsToCurrent(row.styleNo(), row.sku())) return true;
-        ownership.quarantineRecord("SUPPLY_CHAIN_DELIVERY", row.sourceKey(), row.rawPayload(),
-                row.styleNo(), row.sku());
-        return false;
-    }
+    private final class OwnershipAudit {
+        private int otherWorkspace;
+        private int unresolved;
+        private final Set<String> sampled = new HashSet<>();
 
-    private boolean keepOrder(SupplyChainOrder row) {
-        if (ownership.belongsToCurrent(row.styleNo(), null)) return true;
-        ownership.quarantineRecord("SUPPLY_CHAIN_ORDER", row.sourceKey(), row.rawPayload(),
-                row.styleNo(), null);
-        return false;
-    }
-
-    private boolean keepProduction(SupplyChainProductionOrder row) {
-        if (ownership.belongsToCurrent(row.styleNo(), row.sku())) return true;
-        ownership.quarantineRecord("SUPPLY_CHAIN_PRODUCTION", row.sourceKey(), row.rawPayload(),
-                row.styleNo(), row.sku());
-        return false;
-    }
-
-    private boolean keepLogistics(SupplyChainLogisticsRegister row) {
-        String account = normalizeAccount(row.accountNumber());
-        var principal = WorkspaceContext.requirePrincipal();
-        boolean belongs = !account.isEmpty() && Arrays.stream(new String[]{
-                        principal.username(), principal.storeName(), principal.storeAbbreviation(), principal.storeId()
-                })
-                .map(SupplyChainSyncService::normalizeAccount)
-                .filter(value -> !value.isEmpty())
-                .anyMatch(value -> account.equals(value)
-                        || (value.length() >= 4 && (account.contains(value) || value.contains(account))));
-        if (belongs) return true;
-        ownership.quarantineRecord("SUPPLY_CHAIN_LOGISTICS", row.sourceKey(), row.rawPayload(),
-                row.accountNumber());
-        return false;
-    }
-
-    private static String normalizeAccount(String value) {
-        if (value == null) return "";
-        return value.trim().toUpperCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+        private boolean keep(Ownership decision, String source, String sourceKey, String... identifiers) {
+            if (decision == Ownership.CURRENT) return true;
+            if (decision == Ownership.OTHER_WORKSPACE) {
+                otherWorkspace++;
+                return false;
+            }
+            unresolved++;
+            // Count every excluded row, but cap retained per-run samples if the upstream scope breaks.
+            if (sampled.size() < MAX_UNRESOLVED_AUDIT_CASES_PER_RUN) {
+                String identity = sourceKey == null || sourceKey.isBlank() ? Arrays.toString(identifiers) : sourceKey.trim();
+                if (sampled.add(source + "\n" + identity)) {
+                    ownership.auditUnresolved(source, sourceKey, identifiers);
+                }
+            }
+            return false;
+        }
     }
 
     public Map<String, Object> status() {

@@ -1,6 +1,7 @@
 package com.ai.walmartads.finance;
 
 import com.ai.walmartads.product.application.RefundRateService;
+import com.ai.walmartads.returns.application.ReturnQuerySupport;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -39,11 +40,15 @@ public class FinanceEstimateService {
     public static final String STAGE_ACTUAL = "ACTUAL";
     public static final String STAGE_COMPLETED = "COMPLETED_ESTIMATE";
     public static final String STAGE_IN_PROGRESS = "IN_PROGRESS_ESTIMATE";
+    public static final String STAGE_CUSTOM_RANGE = "CUSTOM_RANGE";
+    public static final int DEFAULT_MIN_REFUND_SOLD_SAMPLE = 100;
+    public static final int MAX_CUSTOM_RANGE_DAYS = 366;
 
     private static final BigDecimal ZERO = BigDecimal.ZERO;
     private static final BigDecimal ONE = BigDecimal.ONE;
     private static final BigDecimal DEFAULT_FX = new BigDecimal("6.8000");
-    static final BigDecimal REFUND_COST_RECOVERY_RATE = new BigDecimal("0.70");
+    static final BigDecimal REFUND_COST_RECOVERY_RATE = ZERO;
+    private static final BigDecimal PRETAX_REFUND_DIVISOR = new BigDecimal("1.07");
     private static final BigDecimal NEW_SKU_RETURN_WFS_FACTOR = new BigDecimal("0.45");
     private static final BigDecimal MIN_HISTORICAL_REVENUE = new BigDecimal("250");
     private static final BigDecimal LOW_PRICE_COMMISSION = new BigDecimal("0.05");
@@ -84,6 +89,80 @@ public class FinanceEstimateService {
         }
     }
 
+    public record CustomRangeOptions(
+            LocalDate startDate,
+            LocalDate endDate,
+            BigDecimal overrideExchangeRate,
+            BigDecimal overrideOffsiteFeeCny,
+            boolean onlySettledAdDays,
+            boolean preferManualOnLowSample,
+            int minRefundSoldSample
+    ) {
+        public static CustomRangeOptions defaults() {
+            return new CustomRangeOptions(null, null, null, null, true, true, DEFAULT_MIN_REFUND_SOLD_SAMPLE);
+        }
+    }
+
+    public record DailyPoint(
+            LocalDate date,
+            int salesQty,
+            BigDecimal salesRevenueUsd,
+            BigDecimal salesRevenueCny,
+            BigDecimal refundUsd,
+            BigDecimal commissionUsd,
+            BigDecimal wfsFeeUsd,
+            BigDecimal adSpendUsd,
+            BigDecimal storageFeeUsd,
+            BigDecimal netSettlementUsd,
+            BigDecimal netSettlementCny,
+            BigDecimal purchaseCostCny,
+            BigDecimal firstLegCostCny,
+            BigDecimal offsiteFeeCny,
+            BigDecimal grossProfitCny,
+            BigDecimal profitMargin,
+            boolean adCovered,
+            boolean wfsActual,
+            boolean storageActual,
+            boolean returnActual
+    ) {
+    }
+
+    public record CustomRangeResult(
+            LocalDate requestedStartDate,
+            LocalDate requestedEndDate,
+            LocalDate effectiveStartDate,
+            LocalDate effectiveEndDate,
+            int requestedDays,
+            int effectiveDays,
+            int excludedUnsettledAdDays,
+            boolean onlySettledAdDays,
+            boolean preferManualOnLowSample,
+            int minRefundSoldSample,
+            int lowSampleFallbackSkuCount,
+            LocalDate earliestOrderDate,
+            LocalDate latestOrderDate,
+            LocalDate latestAdDate,
+            LocalDate wfsCoveredThrough,
+            LocalDate storageCoveredThrough,
+            LocalDate returnCoveredThrough,
+            List<String> calibrationMonths,
+            BigDecimal defaultExchangeRate,
+            BigDecimal exchangeRate,
+            BigDecimal offsiteFeeCny,
+            boolean wfsActualUsed,
+            boolean storageActualUsed,
+            boolean returnActualUsed,
+            int adCoveredDays,
+            int wfsCoveredDays,
+            int storageCoveredDays,
+            int returnCoveredDays,
+            EstimatedStore store,
+            List<EstimatedStyle> styles,
+            List<DailyPoint> dailyPoints,
+            String emptyReason
+    ) {
+    }
+
     public record EstimatedCycle(
             String reportMonth,
             String settlementPeriod,
@@ -101,11 +180,14 @@ public class FinanceEstimateService {
             BigDecimal offsiteFeeCny,
             boolean wfsActualUsed,
             boolean storageActualUsed,
+            boolean returnActualUsed,
             int adCoveredDays,
             int wfsCoveredDays,
             int storageCoveredDays,
+            int returnCoveredDays,
             LocalDate wfsCoveredThrough,
             LocalDate storageCoveredThrough,
+            LocalDate returnCoveredThrough,
             EstimatedStore store,
             List<EstimatedStyle> styles
     ) {
@@ -195,10 +277,12 @@ public class FinanceEstimateService {
         if (!latestOrderDate.isAfter(lastFinalEnd)) {
             return List.of();
         }
+        LocalDate returnCoveredThrough = queryReturnCoveredThrough();
         SourceCutoffs sourceCutoffs = new SourceCutoffs(latestOrderDate,
                 queryMaxDate("select max(report_date) from wm_ads_dashboard_ad_daily"),
                 queryMaxDate("select max(period_end) from wm_ads_wfs_fulfillment_fee where txn_date is not null"),
-                queryMaxDate("select max(period_end) from wm_ads_wfs_storage_fee"));
+                queryMaxDate("select max(period_end) from wm_ads_wfs_storage_fee"),
+                returnCoveredThrough);
 
         LocalDate firstPendingDay = lastFinalEnd.plusDays(1);
         DateRange custom = customRange(options, firstPendingDay, latestOrderDate);
@@ -265,6 +349,501 @@ public class FinanceEstimateService {
         return cycles;
     }
 
+    /**
+     * Computes real-time store, style, and daily profit for any arbitrary date window,
+     * independent of fixed Walmart settlement cycles.
+     */
+    public CustomRangeResult computeCustomRange(
+            BigDecimal latestFinalExchangeRate,
+            String accountCode,
+            String companyName,
+            CustomRangeOptions rawOptions
+    ) {
+        CustomRangeOptions options = rawOptions == null ? CustomRangeOptions.defaults() : rawOptions;
+        boolean onlySettledAdDays = options.onlySettledAdDays();
+        boolean preferManualOnLowSample = options.preferManualOnLowSample();
+        int minSoldSample = Math.max(0, Math.min(10000, options.minRefundSoldSample()));
+
+        LocalDate earliestOrderDate = queryMaxDate("""
+                select min(o.order_date)
+                  from wm_ads_order_record_valid o
+                  join wm_ads_import_file f on f.id = o.import_file_id and f.active = true
+                """);
+        LocalDate latestOrderDate = queryMaxDate("""
+                select max(o.order_date)
+                  from wm_ads_order_record_valid o
+                  join wm_ads_import_file f on f.id = o.import_file_id and f.active = true
+                """);
+        LocalDate latestAdDate = queryMaxDate("select max(report_date) from wm_ads_dashboard_ad_daily");
+        LocalDate wfsThrough = queryMaxDate("select max(period_end) from wm_ads_wfs_fulfillment_fee where txn_date is not null");
+        LocalDate storageThrough = queryMaxDate("select max(period_end) from wm_ads_wfs_storage_fee");
+        LocalDate returnThrough = queryReturnCoveredThrough();
+
+        Calibration cal = buildCalibration(latestFinalExchangeRate);
+        BigDecimal fx = (options.overrideExchangeRate() != null && options.overrideExchangeRate().compareTo(ZERO) > 0)
+                ? options.overrideExchangeRate()
+                : cal.defaultExchangeRate();
+        BigDecimal offsiteTotalCny = options.overrideOffsiteFeeCny() != null ? options.overrideOffsiteFeeCny() : ZERO;
+
+        LocalDate anchorEnd;
+        if (onlySettledAdDays && latestAdDate != null) {
+            anchorEnd = latestOrderDate != null ? earlier(latestOrderDate, latestAdDate) : latestAdDate;
+        } else {
+            anchorEnd = latestOrderDate != null ? latestOrderDate : latestAdDate;
+        }
+
+        LocalDate reqStart = options.startDate();
+        LocalDate reqEnd = options.endDate();
+        if (reqStart == null && reqEnd == null) {
+            if (anchorEnd == null) {
+                return emptyCustomResult(null, null, 0, 0, onlySettledAdDays, preferManualOnLowSample, minSoldSample,
+                        earliestOrderDate, latestOrderDate, latestAdDate, wfsThrough, storageThrough, returnThrough,
+                        cal, fx, offsiteTotalCny, "当前工作区尚未同步订单或广告数据");
+            }
+            reqEnd = anchorEnd;
+            reqStart = anchorEnd.minusDays(29);
+        } else if (reqStart == null) {
+            reqStart = reqEnd.minusDays(29);
+        } else if (reqEnd == null) {
+            reqEnd = anchorEnd != null ? later(reqStart, anchorEnd) : reqStart;
+        }
+
+        if (reqStart.isAfter(reqEnd)) {
+            throw new IllegalArgumentException("结束日期不能早于开始日期");
+        }
+        int requestedDays = Math.toIntExact(ChronoUnit.DAYS.between(reqStart, reqEnd) + 1);
+        if (requestedDays > MAX_CUSTOM_RANGE_DAYS) {
+            throw new IllegalArgumentException("自定义时间跨度最多支持 " + MAX_CUSTOM_RANGE_DAYS + " 天");
+        }
+
+        LocalDate effStart = reqStart;
+        LocalDate effEnd = reqEnd;
+        int excludedUnsettledAdDays = 0;
+        if (onlySettledAdDays) {
+            if (latestAdDate == null) {
+                return emptyCustomResult(reqStart, reqEnd, requestedDays, requestedDays,
+                        true, preferManualOnLowSample, minSoldSample,
+                        earliestOrderDate, latestOrderDate, null, wfsThrough, storageThrough, returnThrough,
+                        cal, fx, offsiteTotalCny, "当前工作区尚未同步广告结算数据，可关闭「仅算已结算广告日」按订单查看");
+            }
+            if (reqStart.isAfter(latestAdDate)) {
+                return emptyCustomResult(reqStart, reqEnd, requestedDays, requestedDays,
+                        true, preferManualOnLowSample, minSoldSample,
+                        earliestOrderDate, latestOrderDate, latestAdDate, wfsThrough, storageThrough, returnThrough,
+                        cal, fx, offsiteTotalCny,
+                        "所选日期均晚于最近广告结算日（" + latestAdDate + "），可关闭「仅算已结算广告日」查看未含广告的订单预估");
+            }
+            if (reqEnd.isAfter(latestAdDate)) {
+                effEnd = latestAdDate;
+                excludedUnsettledAdDays = Math.toIntExact(ChronoUnit.DAYS.between(effEnd, reqEnd));
+            }
+        }
+
+        int effectiveDays = Math.toIntExact(ChronoUnit.DAYS.between(effStart, effEnd) + 1);
+
+        WfsActuals wfsActual = loadWfsActuals(effStart, effEnd);
+        StorageActuals storageActual = loadStorageActuals(effStart, effEnd);
+        ReturnActuals returnActual = loadReturnActuals(effStart, effEnd);
+        LiveOrderData orderData = loadLiveOrdersWithDaily(effStart, effEnd,
+                wfsActual.coverage(), storageActual.coverage(), returnActual.coverage(),
+                cal.commissionRules(), cal.itemsBySku());
+        LiveAdData adData = loadLiveAdsWithDaily(effStart, effEnd);
+
+        Map<String, OrderAgg> ordersBySku = orderData.bySku();
+        Map<String, BigDecimal> adsBySku = adData.bySku();
+        BigDecimal totalLiveAds = adData.total();
+        int adCoveredDays = adData.coveredDays();
+
+        if (ordersBySku.isEmpty() && adsBySku.isEmpty() && isZero(totalLiveAds) && isZero(offsiteTotalCny)
+                && wfsActual.bySku().isEmpty() && storageActual.bySku().isEmpty() && returnActual.bySku().isEmpty()) {
+            return emptyCustomResult(reqStart, reqEnd, requestedDays, excludedUnsettledAdDays,
+                    onlySettledAdDays, preferManualOnLowSample, minSoldSample,
+                    earliestOrderDate, latestOrderDate, latestAdDate, wfsThrough, storageThrough, returnThrough,
+                    cal, fx, offsiteTotalCny, "所选区间内暂无订单、广告或 WFS 费用记录");
+        }
+
+        Set<String> allSkus = new LinkedHashSet<>(ordersBySku.keySet());
+        allSkus.addAll(adsBySku.keySet());
+        allSkus.addAll(wfsActual.bySku().keySet());
+        allSkus.addAll(storageActual.bySku().keySet());
+        allSkus.addAll(returnActual.bySku().keySet());
+
+        BigDecimal totalRevUsd = ordersBySku.values().stream()
+                .map(OrderAgg::revUsd)
+                .reduce(ZERO, BigDecimal::add);
+        BigDecimal sumAttributedAds = adsBySku.values().stream().reduce(ZERO, BigDecimal::add);
+        BigDecimal unattributedAds = adCoveredDays > 0 ? totalLiveAds.subtract(sumAttributedAds) : ZERO;
+        if (isZero(totalRevUsd) && (!isZero(unattributedAds) || !isZero(offsiteTotalCny))) {
+            allSkus.add(UNASSIGNED_STYLE);
+        }
+
+        String monthTag = YearMonth.from(effEnd).toString();
+        Map<String, SkuRateModel> rateModels = new HashMap<>(allSkus.size());
+        List<EstimatedStyle> styleRows = new ArrayList<>(allSkus.size());
+        int lowSampleFallbackSkuCount = 0;
+        int returnCoveredDays = returnActual.coverage().days();
+        boolean allDaysReturnCovered = returnCoveredDays == effectiveDays;
+
+        BigDecimal sRevUsd = ZERO, sRefundUsd = ZERO, sCommUsd = ZERO, sWfsUsd = ZERO;
+        BigDecimal sAdUsd = ZERO, sStorageUsd = ZERO, sReimbUsd = ZERO, sDispUsd = ZERO, sOtherUsd = ZERO;
+        BigDecimal sNetUsd = ZERO, sNetCny = ZERO, sPurCny = ZERO, sFlCny = ZERO, sOffCny = ZERO, sProfCny = ZERO;
+        int sQty = 0, sRefQty = 0, sRetQty = 0;
+
+        for (String sku : allSkus) {
+            OrderAgg o = ordersBySku.getOrDefault(sku, OrderAgg.EMPTY);
+            int qty = o.qty().setScale(0, RoundingMode.HALF_UP).intValue();
+            BigDecimal revUsd = o.revUsd();
+            BigDecimal revShare = !isZero(totalRevUsd) ? revUsd.divide(totalRevUsd, 8, RoundingMode.HALF_UP) : ZERO;
+            BigDecimal aspUsd = safeDiv(revUsd, o.qty());
+
+            SkuCalibration sc = cal.bySku().get(sku);
+            AssumptionCost pa = cal.assumptions().get(sku);
+            BigDecimal prodDeliveryFee = cal.productDeliveryFees().get(sku);
+
+            RefundRates refundRates = refundRates(sku, sc, pa, cal, preferManualOnLowSample, minSoldSample);
+            BigDecimal refAmtRate = refundRates.amount();
+            BigDecimal unitRefRate = refundRates.units();
+
+            ReturnSkuAgg retAgg = returnActual.bySku().getOrDefault(sku, ReturnSkuAgg.EMPTY);
+            BigDecimal returnUnitPrice = resolveReturnUnitPrice(aspUsd, sc, retAgg);
+            BigDecimal actualRefundUsd = retAgg.preTaxUsd(returnUnitPrice);
+            BigDecimal actualRefundQty = retAgg.qty();
+            BigDecimal estRefundUsd = o.revWithoutReturns().multiply(refAmtRate);
+            BigDecimal estRefundQty = o.qtyWithoutReturns().multiply(unitRefRate);
+            BigDecimal totalRefundPosUsd = actualRefundUsd.add(estRefundUsd);
+            BigDecimal refundUsd = totalRefundPosUsd.negate();
+            int refundQty = actualRefundQty.add(estRefundQty).setScale(0, RoundingMode.HALF_UP).intValue();
+            int returnQty = returnCoveredDays > 0
+                    ? actualRefundQty.add(o.qtyWithoutReturns().multiply(cal.storeReturnRate())).setScale(0, RoundingMode.HALF_UP).intValue()
+                    : BigDecimal.valueOf(qty).multiply(cal.storeReturnRate()).setScale(0, RoundingMode.HALF_UP).intValue();
+
+            BigDecimal effectiveCommRate = !isZero(revUsd)
+                    ? safeDiv(o.grossCommission(), revUsd)
+                    : standardCommissionRate(returnUnitPrice);
+            BigDecimal actualRefundedComm = actualRefundUsd.multiply(effectiveCommRate);
+            BigDecimal estRefundedComm = o.grossCommWithoutReturns().multiply(refAmtRate);
+            BigDecimal commUsd = o.grossCommission().subtract(actualRefundedComm).subtract(estRefundedComm).negate();
+
+            String skuRefundBasis;
+            if (allDaysReturnCovered) {
+                skuRefundBasis = "ACTUAL_RETURN";
+            } else if (returnCoveredDays > 0) {
+                skuRefundBasis = "ACTUAL_PLUS_RATE";
+                if (o.revWithoutReturns().signum() > 0 && "MANUAL_LOW_SAMPLE".equals(refundRates.basis())) {
+                    lowSampleFallbackSkuCount++;
+                }
+            } else {
+                skuRefundBasis = refundRates.basis();
+                if ("MANUAL_LOW_SAMPLE".equals(refundRates.basis())) {
+                    lowSampleFallbackSkuCount++;
+                }
+            }
+
+            WfsSkuFee wf = wfsActual.bySku().getOrDefault(sku, WfsSkuFee.ZERO_FEE);
+            BigDecimal wfsUnit = estimatedWfsUnit(prodDeliveryFee, pa, sc, unitRefRate, cal.storeWfsUnitFeeUsd());
+            BigDecimal wfsUsd = wf.wfsFeeUsd().subtract(o.qtyWithoutWfs().multiply(wfsUnit));
+            BigDecimal reimbUsd = wf.reimbUsd();
+            BigDecimal dispUsd = wf.disposalUsd();
+            BigDecimal otherUsd = wf.otherUsd();
+
+            BigDecimal skuAd = adsBySku.getOrDefault(sku, ZERO).add(
+                    isZero(totalRevUsd) && UNASSIGNED_STYLE.equals(sku) ? unattributedAds : unattributedAds.multiply(revShare));
+            BigDecimal adUsd = skuAd.negate();
+
+            BigDecimal storageUsd = storageActual.bySku().getOrDefault(sku, ZERO)
+                    .add(o.revWithoutStorage().multiply(cal.storeStorageRate())).negate();
+
+            BigDecimal netUsd = revUsd.add(refundUsd).add(commUsd).add(wfsUsd).add(adUsd)
+                    .add(storageUsd).add(reimbUsd).add(dispUsd).add(otherUsd);
+            BigDecimal netCny = netUsd.multiply(fx);
+
+            SkuCostResult costResult = computeSupplyCost(o.qty(), revUsd, unitRefRate, pa, sc, cal, fx);
+            BigDecimal purCny = costResult.purchaseCny();
+            BigDecimal flCny = costResult.firstLegCny();
+            rateModels.put(sku, new SkuRateModel(refAmtRate, unitRefRate, wfsUnit, pa, sc, returnUnitPrice, effectiveCommRate));
+
+            BigDecimal skuOffsiteCny = isZero(totalRevUsd) && UNASSIGNED_STYLE.equals(sku)
+                    ? offsiteTotalCny : offsiteTotalCny.multiply(revShare);
+            BigDecimal profitCny = netCny.subtract(purCny).subtract(flCny).subtract(skuOffsiteCny);
+
+            styleRows.add(new EstimatedStyle(
+                    monthTag,
+                    sku,
+                    scale4(fx),
+                    scale2(aspUsd),
+                    qty,
+                    scale2(revUsd),
+                    refundQty,
+                    scale2(refundUsd),
+                    returnQty,
+                    scale2(wfsUsd),
+                    scale2(commUsd),
+                    ZERO,
+                    scale2(adUsd),
+                    scale2(storageUsd),
+                    scale2(reimbUsd),
+                    scale2(dispUsd),
+                    scale2(otherUsd),
+                    scale2(netUsd),
+                    scale2(netCny),
+                    scale2(purCny),
+                    scale2(flCny),
+                    scale2(skuOffsiteCny),
+                    scale2(profitCny),
+                    costResult.costBasis(),
+                    skuRefundBasis,
+                    o.commissionBasis()
+            ));
+
+            sQty += qty;
+            sRefQty += refundQty;
+            sRetQty += returnQty;
+            sRevUsd = sRevUsd.add(revUsd);
+            sRefundUsd = sRefundUsd.add(refundUsd);
+            sCommUsd = sCommUsd.add(commUsd);
+            sWfsUsd = sWfsUsd.add(wfsUsd);
+            sAdUsd = sAdUsd.add(adUsd);
+            sStorageUsd = sStorageUsd.add(storageUsd);
+            sReimbUsd = sReimbUsd.add(reimbUsd);
+            sDispUsd = sDispUsd.add(dispUsd);
+            sOtherUsd = sOtherUsd.add(otherUsd);
+            sNetUsd = sNetUsd.add(netUsd);
+            sNetCny = sNetCny.add(netCny);
+            sPurCny = sPurCny.add(purCny);
+            sFlCny = sFlCny.add(flCny);
+            sOffCny = sOffCny.add(skuOffsiteCny);
+            sProfCny = sProfCny.add(profitCny);
+        }
+
+        // Build per-day breakdown across [effStart, effEnd] using the exact same per-SKU rate & actual-return models
+        List<DailyPoint> dailyPoints = new ArrayList<>(effectiveDays);
+        for (LocalDate day = effStart; !day.isAfter(effEnd); day = day.plusDays(1)) {
+            Map<String, OrderAgg> dayOrders = orderData.byDayAndSku().getOrDefault(day, Map.of());
+            boolean dayReturnCovered = returnActual.coverage().covers(day);
+            int dQty = 0;
+            BigDecimal dRevUsd = ZERO, dRefundUsd = ZERO, dCommUsd = ZERO, dEstWfsUsd = ZERO;
+            BigDecimal dEstStorageUsd = ZERO, dPurCny = ZERO, dFlCny = ZERO;
+
+            for (Map.Entry<String, OrderAgg> e : dayOrders.entrySet()) {
+                String sku = e.getKey();
+                OrderAgg o = e.getValue();
+                SkuRateModel rm = rateModels.get(sku);
+                if (rm == null) continue;
+                dQty += o.qty().setScale(0, RoundingMode.HALF_UP).intValue();
+                dRevUsd = dRevUsd.add(o.revUsd());
+                if (dayReturnCovered) {
+                    dCommUsd = dCommUsd.add(o.grossCommission().negate());
+                } else {
+                    dRefundUsd = dRefundUsd.add(o.revUsd().multiply(rm.refAmtRate()).negate());
+                    dCommUsd = dCommUsd.add(o.grossCommission().multiply(ONE.subtract(rm.refAmtRate())).negate());
+                }
+                dEstWfsUsd = dEstWfsUsd.subtract(o.qtyWithoutWfs().multiply(rm.wfsUnit()));
+                dEstStorageUsd = dEstStorageUsd.subtract(o.revWithoutStorage().multiply(cal.storeStorageRate()));
+                SkuCostResult dc = computeSupplyCost(o.qty(), o.revUsd(), rm.unitRefRate(), rm.pa(), rm.sc(), cal, fx);
+                dPurCny = dPurCny.add(dc.purchaseCny());
+                dFlCny = dFlCny.add(dc.firstLegCny());
+            }
+
+            if (dayReturnCovered) {
+                Map<String, ReturnSkuAgg> dayReturns = returnActual.byDayAndSku().getOrDefault(day, Map.of());
+                for (Map.Entry<String, ReturnSkuAgg> re : dayReturns.entrySet()) {
+                    SkuRateModel rm = rateModels.get(re.getKey());
+                    BigDecimal unitPrice = rm != null ? rm.returnUnitPrice() : resolveReturnUnitPrice(ZERO, null, re.getValue());
+                    BigDecimal commRate = rm != null ? rm.effectiveCommRate() : standardCommissionRate(unitPrice);
+                    BigDecimal actualUsd = re.getValue().preTaxUsd(unitPrice);
+                    dRefundUsd = dRefundUsd.subtract(actualUsd);
+                    dCommUsd = dCommUsd.add(actualUsd.multiply(commRate));
+                }
+            }
+
+            WfsSkuFee dayWf = wfsActual.byDay().getOrDefault(day, WfsSkuFee.ZERO_FEE);
+            BigDecimal dWfsUsd = dayWf.wfsFeeUsd().add(dEstWfsUsd);
+            BigDecimal dReimbUsd = dayWf.reimbUsd();
+            BigDecimal dDispUsd = dayWf.disposalUsd();
+            BigDecimal dOtherUsd = dayWf.otherUsd();
+
+            boolean dayAdCovered = adData.totalByDay().containsKey(day);
+            BigDecimal dayAdRaw = adCoveredDays > 0
+                    ? (dayAdCovered ? adData.totalByDay().get(day) : ZERO)
+                    : adData.byDaySkuSum().getOrDefault(day, ZERO);
+            BigDecimal dAdUsd = dayAdRaw.negate();
+
+            BigDecimal dStorageUsd = storageActual.byDay().getOrDefault(day, ZERO).negate().add(dEstStorageUsd);
+
+            BigDecimal dNetUsd = dRevUsd.add(dRefundUsd).add(dCommUsd).add(dWfsUsd).add(dAdUsd)
+                    .add(dStorageUsd).add(dReimbUsd).add(dDispUsd).add(dOtherUsd);
+            BigDecimal dNetCny = dNetUsd.multiply(fx);
+
+            BigDecimal dayOffsiteCny;
+            if (!isZero(totalRevUsd)) {
+                dayOffsiteCny = offsiteTotalCny.multiply(dRevUsd.divide(totalRevUsd, 8, RoundingMode.HALF_UP));
+            } else {
+                dayOffsiteCny = offsiteTotalCny.divide(BigDecimal.valueOf(effectiveDays), 8, RoundingMode.HALF_UP);
+            }
+            BigDecimal dProfCny = dNetCny.subtract(dPurCny).subtract(dFlCny).subtract(dayOffsiteCny);
+            BigDecimal dRevCny = dRevUsd.multiply(fx);
+            BigDecimal dMargin = !isZero(dRevCny) ? dProfCny.divide(dRevCny, 4, RoundingMode.HALF_UP) : ZERO;
+
+            dailyPoints.add(new DailyPoint(
+                    day,
+                    dQty,
+                    scale2(dRevUsd),
+                    scale2(dRevCny),
+                    scale2(dRefundUsd.abs()),
+                    scale2(dCommUsd.abs()),
+                    scale2(dWfsUsd.abs()),
+                    scale2(dAdUsd.abs()),
+                    scale2(dStorageUsd.abs()),
+                    scale2(dNetUsd),
+                    scale2(dNetCny),
+                    scale2(dPurCny),
+                    scale2(dFlCny),
+                    scale2(dayOffsiteCny),
+                    scale2(dProfCny),
+                    dMargin,
+                    dayAdCovered,
+                    wfsActual.coverage().covers(day),
+                    storageActual.coverage().covers(day),
+                    dayReturnCovered
+            ));
+        }
+
+        BigDecimal revCny = sRevUsd.multiply(fx);
+        BigDecimal settlementRatio = !isZero(sRevUsd) ? sNetUsd.divide(sRevUsd, 6, RoundingMode.HALF_UP) : ZERO;
+        BigDecimal profitMargin = !isZero(revCny) ? sProfCny.divide(revCny, 6, RoundingMode.HALF_UP) : ZERO;
+        String periodLabel = formatPeriod(effStart, effEnd) + " · " + effectiveDays + "天";
+
+        EstimatedStore store = new EstimatedStore(
+                accountCode,
+                companyName,
+                effEnd.getYear(),
+                monthTag,
+                periodLabel,
+                scale4(fx),
+                scale2(sRevUsd),
+                scale2(sRefundUsd),
+                scale2(sCommUsd),
+                scale2(sWfsUsd),
+                scale2(sAdUsd),
+                scale2(sStorageUsd),
+                scale2(sReimbUsd),
+                scale2(sDispUsd),
+                ZERO,
+                scale2(sOtherUsd),
+                scale2(sNetUsd),
+                settlementRatio,
+                scale2(sNetCny),
+                scale2(sPurCny),
+                scale2(sFlCny),
+                scale2(sOffCny),
+                scale2(sProfCny),
+                profitMargin,
+                sQty,
+                sRefQty,
+                sRetQty
+        );
+
+        return new CustomRangeResult(
+                reqStart,
+                reqEnd,
+                effStart,
+                effEnd,
+                requestedDays,
+                effectiveDays,
+                excludedUnsettledAdDays,
+                onlySettledAdDays,
+                preferManualOnLowSample,
+                minSoldSample,
+                lowSampleFallbackSkuCount,
+                earliestOrderDate,
+                latestOrderDate,
+                latestAdDate,
+                wfsThrough,
+                storageThrough,
+                returnThrough,
+                cal.calibrationMonths(),
+                scale4(cal.defaultExchangeRate()),
+                scale4(fx),
+                scale2(offsiteTotalCny),
+                wfsActual.coverage().days() > 0,
+                storageActual.coverage().days() > 0,
+                returnCoveredDays > 0,
+                adCoveredDays,
+                wfsActual.coverage().days(),
+                storageActual.coverage().days(),
+                returnCoveredDays,
+                store,
+                styleRows,
+                dailyPoints,
+                null
+        );
+    }
+
+    private CustomRangeResult emptyCustomResult(
+            LocalDate reqStart, LocalDate reqEnd, int requestedDays, int excludedUnsettledAdDays,
+            boolean onlySettledAdDays, boolean preferManualOnLowSample, int minSoldSample,
+            LocalDate earliestOrderDate, LocalDate latestOrderDate, LocalDate latestAdDate,
+            LocalDate wfsThrough, LocalDate storageThrough, LocalDate returnThrough, Calibration cal, BigDecimal fx,
+            BigDecimal offsiteTotalCny, String emptyReason
+    ) {
+        return new CustomRangeResult(
+                reqStart, reqEnd, null, null, requestedDays, 0, excludedUnsettledAdDays,
+                onlySettledAdDays, preferManualOnLowSample, minSoldSample, 0,
+                earliestOrderDate, latestOrderDate, latestAdDate, wfsThrough, storageThrough, returnThrough,
+                cal.calibrationMonths(), scale4(cal.defaultExchangeRate()), scale4(fx), scale2(offsiteTotalCny),
+                false, false, false, 0, 0, 0, 0,
+                null, List.of(), List.of(), emptyReason
+        );
+    }
+
+    private static SkuCostResult computeSupplyCost(
+            BigDecimal qty, BigDecimal revUsd, BigDecimal unitRefRate,
+            AssumptionCost pa, SkuCalibration sc, Calibration cal, BigDecimal fx
+    ) {
+        boolean historyPurchase = sc != null && sc.qty() >= 15 && positive(sc.purchaseUnitCny());
+        boolean historyFirstLeg = sc != null && sc.qty() >= 15 && positive(sc.firstLegUnitCny());
+        BigDecimal paidUnits = qty.multiply(ONE.subtract(unitRefRate.multiply(REFUND_COST_RECOVERY_RATE)));
+        BigDecimal revCny = revUsd.multiply(fx);
+
+        BigDecimal purCny;
+        boolean usedAssumptionPurchase = false;
+        boolean usedHistoryPurchase = false;
+        if (pa != null && positive(pa.purchaseCost())) {
+            purCny = paidUnits.multiply(pa.purchaseCost());
+            usedAssumptionPurchase = true;
+        } else if (historyPurchase) {
+            purCny = qty.multiply(sc.purchaseUnitCny());
+            usedHistoryPurchase = true;
+        } else {
+            purCny = revCny.multiply(cal.storePurchaseRate());
+        }
+
+        // First-leg freight: prefer finalized finance settled unit freight when available (15+ units),
+        // because actual warehouse freight is materially tighter than initial rough launch estimates.
+        BigDecimal flCny;
+        boolean usedHistoryFirstLeg = false;
+        if (historyFirstLeg) {
+            flCny = qty.multiply(sc.firstLegUnitCny());
+            usedHistoryFirstLeg = true;
+        } else if (pa != null && pa.firstLeg() != null && pa.firstLeg().signum() >= 0) {
+            flCny = qty.multiply(pa.firstLeg());
+        } else {
+            flCny = revCny.multiply(cal.storeFirstLegRate());
+        }
+
+        String basis;
+        if (usedAssumptionPurchase && usedHistoryFirstLeg) {
+            basis = "ASSUMPTION_FINANCE_FREIGHT";
+        } else if (usedAssumptionPurchase) {
+            basis = "PROFIT_ASSUMPTION";
+        } else if (usedHistoryPurchase) {
+            basis = "FINANCE_HIST";
+        } else {
+            basis = "STORE_FALLBACK";
+        }
+        return new SkuCostResult(purCny, flCny, basis);
+    }
+
     private static DateRange customRange(EstimateOptions options, LocalDate firstPendingDay, LocalDate lastOrderDay) {
         if (options == null || options.targetEstimateMonth() == null
                 || options.customStartDate() == null || options.customEndDate() == null) {
@@ -295,14 +874,16 @@ public class FinanceEstimateService {
     ) {
         WfsActuals wfsActual = loadWfsActuals(startDate, endDate);
         StorageActuals storageActual = loadStorageActuals(startDate, endDate);
+        ReturnActuals returnActual = loadReturnActuals(startDate, endDate);
         Map<String, OrderAgg> ordersBySku = loadLiveOrders(startDate, endDate,
-                wfsActual.coverage(), storageActual.coverage(), cal.commissionRules(), cal.itemsBySku());
+                wfsActual.coverage(), storageActual.coverage(), returnActual.coverage(),
+                cal.commissionRules(), cal.itemsBySku());
         Map<String, BigDecimal> adsBySku = loadLiveAdsBySku(startDate, endDate);
         BigDecimal totalLiveAds = loadLiveAdsTotal(startDate, endDate);
         int adCoveredDays = countAdCoveredDays(startDate, endDate);
 
         if (ordersBySku.isEmpty() && adsBySku.isEmpty() && isZero(totalLiveAds) && isZero(offsiteTotalCny)
-                && wfsActual.bySku().isEmpty() && storageActual.bySku().isEmpty()) {
+                && wfsActual.bySku().isEmpty() && storageActual.bySku().isEmpty() && returnActual.bySku().isEmpty()) {
             return null;
         }
 
@@ -310,6 +891,7 @@ public class FinanceEstimateService {
         allSkus.addAll(adsBySku.keySet());
         allSkus.addAll(wfsActual.bySku().keySet());
         allSkus.addAll(storageActual.bySku().keySet());
+        allSkus.addAll(returnActual.bySku().keySet());
 
         BigDecimal totalRevUsd = ordersBySku.values().stream()
                 .map(OrderAgg::revUsd)
@@ -319,6 +901,9 @@ public class FinanceEstimateService {
         if (isZero(totalRevUsd) && (!isZero(unattributedAds) || !isZero(offsiteTotalCny))) {
             allSkus.add(UNASSIGNED_STYLE);
         }
+
+        int returnCoveredDays = returnActual.coverage().days();
+        boolean allDaysReturnCovered = returnCoveredDays == elapsedDays;
 
         List<EstimatedStyle> styleRows = new ArrayList<>();
         BigDecimal sRevUsd = ZERO;
@@ -354,11 +939,29 @@ public class FinanceEstimateService {
             RefundRates refundRates = refundRates(sku, sc, pa, cal);
             BigDecimal refAmtRate = refundRates.amount();
             BigDecimal unitRefRate = refundRates.units();
-            BigDecimal refundUsd = revUsd.multiply(refAmtRate).negate();
-            int refundQty = BigDecimal.valueOf(qty).multiply(unitRefRate).setScale(0, RoundingMode.HALF_UP).intValue();
-            int returnQty = BigDecimal.valueOf(qty).multiply(cal.storeReturnRate()).setScale(0, RoundingMode.HALF_UP).intValue();
 
-            BigDecimal commUsd = o.grossCommission().multiply(ONE.subtract(refAmtRate)).negate();
+            ReturnSkuAgg retAgg = returnActual.bySku().getOrDefault(sku, ReturnSkuAgg.EMPTY);
+            BigDecimal returnUnitPrice = resolveReturnUnitPrice(aspUsd, sc, retAgg);
+            BigDecimal actualRefundUsd = retAgg.preTaxUsd(returnUnitPrice);
+            BigDecimal actualRefundQty = retAgg.qty();
+            BigDecimal estRefundUsd = o.revWithoutReturns().multiply(refAmtRate);
+            BigDecimal estRefundQty = o.qtyWithoutReturns().multiply(unitRefRate);
+            BigDecimal refundUsd = actualRefundUsd.add(estRefundUsd).negate();
+            int refundQty = actualRefundQty.add(estRefundQty).setScale(0, RoundingMode.HALF_UP).intValue();
+            int returnQty = returnCoveredDays > 0
+                    ? actualRefundQty.add(o.qtyWithoutReturns().multiply(cal.storeReturnRate())).setScale(0, RoundingMode.HALF_UP).intValue()
+                    : BigDecimal.valueOf(qty).multiply(cal.storeReturnRate()).setScale(0, RoundingMode.HALF_UP).intValue();
+
+            BigDecimal effectiveCommRate = !isZero(revUsd)
+                    ? safeDiv(o.grossCommission(), revUsd)
+                    : standardCommissionRate(returnUnitPrice);
+            BigDecimal actualRefundedComm = actualRefundUsd.multiply(effectiveCommRate);
+            BigDecimal estRefundedComm = o.grossCommWithoutReturns().multiply(refAmtRate);
+            BigDecimal commUsd = o.grossCommission().subtract(actualRefundedComm).subtract(estRefundedComm).negate();
+
+            String skuRefundBasis = allDaysReturnCovered
+                    ? "ACTUAL_RETURN"
+                    : (returnCoveredDays > 0 ? "ACTUAL_PLUS_RATE" : refundRates.basis());
 
             WfsSkuFee wf = wfsActual.bySku().getOrDefault(sku, WfsSkuFee.ZERO_FEE);
             BigDecimal wfsUnit = estimatedWfsUnit(prodDeliveryFee, pa, sc, unitRefRate, cal.storeWfsUnitFeeUsd());
@@ -380,31 +983,11 @@ public class FinanceEstimateService {
                     .add(storageUsd).add(reimbUsd).add(dispUsd).add(otherUsd);
             BigDecimal netCny = netUsd.multiply(fx);
 
-            // 7. Purchase Cost & First-Leg Cost CNY
-            BigDecimal purCny;
-            BigDecimal flCny;
-            String costBasis;
-            boolean historyCost = sc != null && sc.qty() >= 15 && positive(sc.purchaseUnitCny());
-            if (pa != null && positive(pa.purchaseCost())) {
-                BigDecimal paidUnits = o.qty().multiply(ONE.subtract(unitRefRate.multiply(REFUND_COST_RECOVERY_RATE)));
-                purCny = paidUnits.multiply(pa.purchaseCost());
-                if (pa.firstLeg() != null && pa.firstLeg().signum() >= 0) {
-                    flCny = paidUnits.multiply(pa.firstLeg());
-                } else {
-                    flCny = historyCost ? o.qty().multiply(sc.firstLegUnitCny())
-                            : revUsd.multiply(fx).multiply(cal.storeFirstLegRate());
-                }
-                costBasis = "PROFIT_ASSUMPTION";
-            } else if (historyCost) {
-                purCny = o.qty().multiply(sc.purchaseUnitCny());
-                flCny = o.qty().multiply(sc.firstLegUnitCny());
-                costBasis = "FINANCE_HIST";
-            } else {
-                BigDecimal revCny = revUsd.multiply(fx);
-                purCny = revCny.multiply(cal.storePurchaseRate());
-                flCny = revCny.multiply(cal.storeFirstLegRate());
-                costBasis = "STORE_FALLBACK";
-            }
+            // 7. Purchase Cost & First-Leg Cost CNY (aligned with finance: 0% return recovery, finance-settled first-leg priority)
+            SkuCostResult costResult = computeSupplyCost(o.qty(), revUsd, unitRefRate, pa, sc, cal, fx);
+            BigDecimal purCny = costResult.purchaseCny();
+            BigDecimal flCny = costResult.firstLegCny();
+            String costBasis = costResult.costBasis();
 
             // 8. Optional user-entered offsite fee apportioned by revenue share
             BigDecimal skuOffsiteCny = isZero(totalRevUsd) && UNASSIGNED_STYLE.equals(sku)
@@ -436,7 +1019,7 @@ public class FinanceEstimateService {
                     scale2(skuOffsiteCny),
                     scale2(profitCny),
                     costBasis,
-                    refundRates.basis(),
+                    skuRefundBasis,
                     o.commissionBasis()
             ));
 
@@ -514,23 +1097,37 @@ public class FinanceEstimateService {
                 scale2(offsiteTotalCny),
                 wfsActual.coverage().days() > 0,
                 storageActual.coverage().days() > 0,
+                returnCoveredDays > 0,
                 adCoveredDays,
                 wfsActual.coverage().days(),
                 storageActual.coverage().days(),
+                returnCoveredDays,
                 sourceCutoffs.wfs(),
                 sourceCutoffs.storage(),
+                sourceCutoffs.returns(),
                 store,
                 styleRows
         );
     }
 
     private static RefundRates refundRates(String sku, SkuCalibration sc, AssumptionCost pa, Calibration cal) {
+        return refundRates(sku, sc, pa, cal, false, DEFAULT_MIN_REFUND_SOLD_SAMPLE);
+    }
+
+    private static RefundRates refundRates(
+            String sku, SkuCalibration sc, AssumptionCost pa, Calibration cal,
+            boolean preferManualOnLowSample, int minSoldSample
+    ) {
         BigDecimal manual = pa == null ? null : pa.refundRate();
         if (pa != null && pa.preferManualRefundRate() && validRate(manual)) {
             return new RefundRates(manual, manual, "MANUAL");
         }
-        BigDecimal cumulative = cal.refundRatesBySku().get(sku);
+        RefundRateService.ParentRefundStat stat = cal.refundStatsBySku().get(sku);
+        BigDecimal cumulative = stat == null ? null : stat.rate();
         if (validRate(cumulative)) {
+            if (preferManualOnLowSample && stat.soldUnits() < minSoldSample && validRate(manual)) {
+                return new RefundRates(manual, manual, "MANUAL_LOW_SAMPLE");
+            }
             return new RefundRates(cumulative, cumulative, "CUMULATIVE");
         }
         boolean styleAmount = sc != null && sc.revUsd().compareTo(MIN_HISTORICAL_REVENUE) >= 0
@@ -538,6 +1135,9 @@ public class FinanceEstimateService {
         boolean styleUnits = sc != null && sc.qty() >= 15 && validRate(sc.unitRefundRate());
         if (!styleAmount && !styleUnits && validRate(manual)) {
             return new RefundRates(manual, manual, "MANUAL_FALLBACK");
+        }
+        if (preferManualOnLowSample && sc != null && sc.qty() < minSoldSample && validRate(manual)) {
+            return new RefundRates(manual, manual, "MANUAL_LOW_SAMPLE");
         }
         BigDecimal amount = styleAmount ? sc.refundAmountRate() : cal.storeRefundAmountRate();
         BigDecimal units = styleUnits ? sc.unitRefundRate() : cal.storeUnitRefundRate();
@@ -661,7 +1261,7 @@ public class FinanceEstimateService {
                 bySku,
                 assumptions,
                 productDeliveryFees,
-                loadRefundRates(),
+                loadRefundRateStats(),
                 approvedRules,
                 itemsBySku
         );
@@ -669,9 +1269,19 @@ public class FinanceEstimateService {
 
     private Map<String, OrderAgg> loadLiveOrders(LocalDate startDate, LocalDate endDate,
                                                 Coverage wfsCoverage, Coverage storageCoverage,
+                                                Coverage returnCoverage,
                                                 Map<String, List<FinanceCommissionRuleService.Rule>> approved,
                                                 Map<String, String> itemsBySku) {
+        return loadLiveOrdersWithDaily(startDate, endDate, wfsCoverage, storageCoverage, returnCoverage, approved, itemsBySku).bySku();
+    }
+
+    private LiveOrderData loadLiveOrdersWithDaily(LocalDate startDate, LocalDate endDate,
+                                                  Coverage wfsCoverage, Coverage storageCoverage,
+                                                  Coverage returnCoverage,
+                                                  Map<String, List<FinanceCommissionRuleService.Rule>> approved,
+                                                  Map<String, String> itemsBySku) {
         Map<String, OrderAgg> map = new LinkedHashMap<>();
+        Map<LocalDate, Map<String, OrderAgg>> byDayAndSku = new LinkedHashMap<>();
         try {
             jdbc.query("""
                     select o.order_date, upper(trim(o.parent_sku)) as parent_sku, upper(trim(o.sku)) as seller_sku,
@@ -693,14 +1303,17 @@ public class FinanceEstimateService {
                 BigDecimal commissionRate = approvedRate.orElseGet(() -> standardCommissionRate(unitPrice));
                 BigDecimal commission = unitPrice.multiply(commissionRate)
                         .setScale(2, RoundingMode.HALF_UP).multiply(qty);
+                boolean retCov = returnCoverage.covers(day);
                 OrderAgg row = new OrderAgg(qty, revenue, commission, approvedRate.isPresent() ? qty : ZERO,
-                        wfsCoverage.covers(day) ? ZERO : qty, storageCoverage.covers(day) ? ZERO : revenue);
+                        wfsCoverage.covers(day) ? ZERO : qty, storageCoverage.covers(day) ? ZERO : revenue,
+                        retCov ? ZERO : revenue, retCov ? ZERO : qty, retCov ? ZERO : commission);
                 map.merge(sku, row, OrderAgg::plus);
+                byDayAndSku.computeIfAbsent(day, ignored -> new LinkedHashMap<>()).merge(sku, row, OrderAgg::plus);
             }, Date.valueOf(startDate), Date.valueOf(endDate));
         } catch (DataAccessException ignored) {
             // Minimal test schemas may not include order tables
         }
-        return map;
+        return new LiveOrderData(map, byDayAndSku);
     }
 
     private static BigDecimal standardCommissionRate(BigDecimal unitPrice) {
@@ -757,6 +1370,55 @@ public class FinanceEstimateService {
         }
     }
 
+    private LiveAdData loadLiveAdsWithDaily(LocalDate startDate, LocalDate endDate) {
+        Map<String, BigDecimal> bySku = new HashMap<>();
+        Map<LocalDate, BigDecimal> byDaySkuSum = new HashMap<>();
+        try {
+            jdbc.query("""
+                    select report_date, upper(trim(parent_sku)) as parent_sku,
+                           coalesce(sum(ad_spend), 0) as spend
+                      from wm_ads_dashboard_ad_sku_daily
+                     where report_date between ? and ?
+                       and parent_sku is not null and trim(parent_sku) <> ''
+                     group by report_date, upper(trim(parent_sku))
+                    """, rs -> {
+                String sku = rs.getString("parent_sku");
+                Date d = rs.getDate("report_date");
+                BigDecimal spend = bd(rs.getBigDecimal("spend"));
+                if (sku != null && !sku.isBlank()) {
+                    bySku.merge(sku, spend, BigDecimal::add);
+                }
+                if (d != null) {
+                    byDaySkuSum.merge(d.toLocalDate(), spend, BigDecimal::add);
+                }
+            }, Date.valueOf(startDate), Date.valueOf(endDate));
+        } catch (DataAccessException ignored) {
+            // Minimal test schemas may not include ad summary tables
+        }
+
+        Map<LocalDate, BigDecimal> totalByDay = new LinkedHashMap<>();
+        BigDecimal total = ZERO;
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("""
+                    select report_date, coalesce(sum(ad_spend), 0) as spend
+                      from wm_ads_dashboard_ad_daily
+                     where report_date between ? and ?
+                     group by report_date
+                    """, Date.valueOf(startDate), Date.valueOf(endDate));
+            for (Map<String, Object> row : rows) {
+                Date d = (Date) row.get("report_date");
+                BigDecimal spend = bd(row.get("spend"));
+                if (d != null) {
+                    totalByDay.put(d.toLocalDate(), spend);
+                }
+                total = total.add(spend);
+            }
+        } catch (DataAccessException ignored) {
+            // Minimal test schemas may not include ad summary tables
+        }
+        return new LiveAdData(bySku, byDaySkuSum, totalByDay, total, totalByDay.size());
+    }
+
     private WfsActuals loadWfsActuals(LocalDate startDate, LocalDate endDate) {
         try {
             Set<LocalDate> days = new LinkedHashSet<>();
@@ -780,18 +1442,27 @@ public class FinanceEstimateService {
                     """, Date.valueOf(startDate), Date.valueOf(endDate));
 
             Map<String, BigDecimal[]> bySkuRaw = new HashMap<>();
+            Map<LocalDate, BigDecimal[]> byDayRaw = new HashMap<>();
             for (Map<String, Object> r : rows) {
                 String sku = feeParent((String) r.get("parent_sku"));
                 String type = String.valueOf(r.get("transaction_type"));
                 BigDecimal payable = bd(r.get("net_payable")); // positive = fee charged to seller, negative = credit to seller
                 BigDecimal signedPnl = payable.negate();
+                Date txnDateSql = (Date) r.get("txn_date");
+                LocalDate txnDay = txnDateSql == null ? null : txnDateSql.toLocalDate();
 
                 int slot;
-                if ("FulfillmentFee".equalsIgnoreCase(type) || "ReturnProcessingFee".equalsIgnoreCase(type)) {
-                    slot = 0; // wfsFeeUsd
-                    days.add(((Date) r.get("txn_date")).toLocalDate());
-                } else if ("LostInventory".equalsIgnoreCase(type) || "FoundInventory".equalsIgnoreCase(type)) {
-                    slot = 1; // reimbUsd
+                if ("FulfillmentFee".equalsIgnoreCase(type)
+                        || "ReturnProcessingFee".equalsIgnoreCase(type)
+                        || "DiscountAdjustment".equalsIgnoreCase(type)) {
+                    slot = 0; // wfsFeeUsd (matches finalized finance WFS delivery/return/discount adjustments)
+                    if (txnDay != null) days.add(txnDay);
+                } else if ("LostInventory".equalsIgnoreCase(type)
+                        || "FoundInventory".equalsIgnoreCase(type)
+                        || "DamageInWarehouse".equalsIgnoreCase(type)
+                        || "Refund".equalsIgnoreCase(type)
+                        || "Charge".equalsIgnoreCase(type)) {
+                    slot = 1; // reimbUsd (matches finalized finance inventory reimbursement column to the cent)
                 } else if ("RC_InventoryDisposalFee".equalsIgnoreCase(type)
                         || "InventoryDisposalOrder".equalsIgnoreCase(type)) {
                     slot = 2; // dispUsd
@@ -799,17 +1470,23 @@ public class FinanceEstimateService {
                     // Storage comes from the item-level storage report to avoid charging it twice.
                     continue;
                 } else {
-                    slot = 3; // return adjustments and other WFS fees remain in operating profit
+                    slot = 3; // remaining WFS miscellaneous adjustments
                 }
 
                 BigDecimal[] arr = bySkuRaw.computeIfAbsent(sku, ignored -> new BigDecimal[]{ZERO, ZERO, ZERO, ZERO});
                 arr[slot] = arr[slot].add(signedPnl);
+                if (txnDay != null) {
+                    BigDecimal[] dayArr = byDayRaw.computeIfAbsent(txnDay, ignored -> new BigDecimal[]{ZERO, ZERO, ZERO, ZERO});
+                    dayArr[slot] = dayArr[slot].add(signedPnl);
+                }
             }
             Map<String, WfsSkuFee> bySku = new HashMap<>();
             bySkuRaw.forEach((k, v) -> bySku.put(k, new WfsSkuFee(v[0], v[1], v[2], v[3])));
-            return new WfsActuals(bySku, new Coverage(days));
+            Map<LocalDate, WfsSkuFee> byDay = new HashMap<>();
+            byDayRaw.forEach((k, v) -> byDay.put(k, new WfsSkuFee(v[0], v[1], v[2], v[3])));
+            return new WfsActuals(bySku, byDay, new Coverage(days));
         } catch (DataAccessException ignored) {
-            return new WfsActuals(Map.of(), Coverage.EMPTY);
+            return new WfsActuals(Map.of(), Map.of(), Coverage.EMPTY);
         }
     }
 
@@ -850,17 +1527,155 @@ public class FinanceEstimateService {
                     .toList();
             Set<LocalDate> days = new LinkedHashSet<>();
             Map<String, BigDecimal> bySku = new HashMap<>();
+            Map<LocalDate, BigDecimal> byDay = new HashMap<>();
             for (StorageWindow window : ordered) {
-                int appliedDays = window.period.addDays(days, startDate, endDate);
-                if (appliedDays == 0) continue;
+                List<LocalDate> addedDays = window.period.addNewDays(days, startDate, endDate);
+                if (addedDays.isEmpty()) continue;
+                int appliedDays = addedDays.size();
                 BigDecimal factor = BigDecimal.valueOf(appliedDays).divide(
                         BigDecimal.valueOf(window.period.days()), 12, RoundingMode.HALF_UP);
+                BigDecimal dailyFactor = ONE.divide(
+                        BigDecimal.valueOf(window.period.days()), 12, RoundingMode.HALF_UP);
+                BigDecimal windowTotal = window.fees.values().stream().reduce(ZERO, BigDecimal::add);
+                BigDecimal dailyTotal = windowTotal.multiply(dailyFactor);
+                for (LocalDate d : addedDays) {
+                    byDay.merge(d, dailyTotal, BigDecimal::add);
+                }
                 window.fees.forEach((sku, fee) -> bySku.merge(sku, fee.multiply(factor), BigDecimal::add));
             }
-            return new StorageActuals(bySku, new Coverage(days));
+            return new StorageActuals(bySku, byDay, new Coverage(days));
         } catch (DataAccessException ignored) {
-            return new StorageActuals(Map.of(), Coverage.EMPTY);
+            return new StorageActuals(Map.of(), Map.of(), Coverage.EMPTY);
         }
+    }
+
+    private LocalDate queryReturnCoveredThrough() {
+        List<DateRange> ranges = loadReturnCoveredRanges();
+        LocalDate max = null;
+        for (DateRange range : ranges) {
+            if (max == null || range.end().isAfter(max)) {
+                max = range.end();
+            }
+        }
+        return max;
+    }
+
+    private List<DateRange> loadReturnCoveredRanges() {
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList(ReturnQuerySupport.ACTIVE_RETURN_CTE + """
+                    select report_month, max(request_date) as max_req_date
+                      from active_return_rows
+                     where report_month is not null
+                     group by report_month
+                     order by report_month asc
+                    """);
+            if (rows.isEmpty()) {
+                return List.of();
+            }
+            List<DateRange> ranges = new ArrayList<>(rows.size());
+            LocalDate latestMonth = null;
+            for (Map<String, Object> row : rows) {
+                Date rmSql = (Date) row.get("report_month");
+                if (rmSql != null) {
+                    LocalDate rm = rmSql.toLocalDate();
+                    if (latestMonth == null || rm.isAfter(latestMonth)) {
+                        latestMonth = rm;
+                    }
+                }
+            }
+            for (Map<String, Object> row : rows) {
+                Date rmSql = (Date) row.get("report_month");
+                if (rmSql == null) continue;
+                LocalDate monthStart = YearMonth.from(rmSql.toLocalDate()).atDay(1);
+                LocalDate monthEnd = YearMonth.from(monthStart).atEndOfMonth();
+                Date maxReqSql = (Date) row.get("max_req_date");
+                LocalDate maxReq = maxReqSql == null ? monthEnd : maxReqSql.toLocalDate();
+                boolean fullMonth = (latestMonth != null && monthStart.isBefore(YearMonth.from(latestMonth).atDay(1)))
+                        || !maxReq.isBefore(monthEnd.minusDays(2));
+                LocalDate coveredEnd = fullMonth ? monthEnd : earlier(monthEnd, maxReq);
+                if (!coveredEnd.isBefore(monthStart)) {
+                    ranges.add(new DateRange(monthStart, coveredEnd));
+                }
+            }
+            return ranges;
+        } catch (DataAccessException ignored) {
+            return List.of();
+        }
+    }
+
+    private ReturnActuals loadReturnActuals(LocalDate startDate, LocalDate endDate) {
+        List<DateRange> coveredRanges = loadReturnCoveredRanges();
+        if (coveredRanges.isEmpty()) {
+            return ReturnActuals.EMPTY;
+        }
+        Set<LocalDate> coveredDays = new LinkedHashSet<>();
+        for (DateRange range : coveredRanges) {
+            if (!range.end().isBefore(startDate) && !range.start().isAfter(endDate)) {
+                range.addDays(coveredDays, startDate, endDate);
+            }
+        }
+        if (coveredDays.isEmpty()) {
+            return ReturnActuals.EMPTY;
+        }
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList(ReturnQuerySupport.ACTIVE_RETURN_CTE + """
+                    , item_parent as (
+                        select item_id, min(upper(trim(parent_sku))) as parent_sku
+                          from wm_ads_sku_mapping
+                         where current_version = true
+                           and item_id is not null and trim(item_id) <> ''
+                           and parent_sku is not null and trim(parent_sku) <> ''
+                         group by item_id
+                    )
+                    select upper(trim(coalesce(nullif(trim(r.parent_sku), ''), ip.parent_sku, ''))) as parent_sku,
+                           r.request_date as txn_date,
+                           coalesce(sum(r.quantity), 0) as ret_qty,
+                           coalesce(sum(case when r.order_amount is not null and r.order_amount > 0 then r.order_amount else 0 end), 0) as order_amt_sum,
+                           coalesce(sum(case when r.order_amount is not null and r.order_amount > 0 then r.quantity else 0 end), 0) as order_amt_qty,
+                           coalesce(sum(coalesce(r.total_refund_amount, 0)), 0) as total_ref_amt
+                      from active_return_rows r
+                      left join item_parent ip on ip.item_id = r.item_id
+                     where r.current_status = 'RETURN_INVOICED'
+                       and lower(coalesce(r.refund_covered_by, '')) not like 'walmart%'
+                       and r.request_date between ? and ?
+                     group by upper(trim(coalesce(nullif(trim(r.parent_sku), ''), ip.parent_sku, ''))), r.request_date
+                    """, Date.valueOf(startDate), Date.valueOf(endDate));
+
+            Map<String, ReturnSkuAgg> bySku = new HashMap<>();
+            Map<LocalDate, Map<String, ReturnSkuAgg>> byDayAndSku = new HashMap<>();
+            for (Map<String, Object> r : rows) {
+                Date txnSql = (Date) r.get("txn_date");
+                if (txnSql == null) continue;
+                LocalDate day = txnSql.toLocalDate();
+                if (!coveredDays.contains(day)) continue;
+                String sku = feeParent((String) r.get("parent_sku"));
+                ReturnSkuAgg agg = new ReturnSkuAgg(
+                        bd(r.get("ret_qty")),
+                        bd(r.get("order_amt_sum")),
+                        bd(r.get("order_amt_qty")),
+                        bd(r.get("total_ref_amt"))
+                );
+                if (isZero(agg.qty())) continue;
+                bySku.merge(sku, agg, ReturnSkuAgg::plus);
+                byDayAndSku.computeIfAbsent(day, ignored -> new HashMap<>()).merge(sku, agg, ReturnSkuAgg::plus);
+            }
+            return new ReturnActuals(bySku, byDayAndSku, new Coverage(coveredDays));
+        } catch (DataAccessException ignored) {
+            return ReturnActuals.EMPTY;
+        }
+    }
+
+    private static BigDecimal resolveReturnUnitPrice(BigDecimal periodAspUsd, SkuCalibration sc, ReturnSkuAgg retAgg) {
+        if (positive(periodAspUsd)) {
+            return periodAspUsd;
+        }
+        if (sc != null && sc.qty() > 0 && positive(sc.revUsd())) {
+            return safeDiv(sc.revUsd(), BigDecimal.valueOf(sc.qty()));
+        }
+        if (retAgg != null && positive(retAgg.qty()) && positive(retAgg.totalRefundAmt())) {
+            return safeDiv(retAgg.totalRefundAmt(), retAgg.qty().multiply(PRETAX_REFUND_DIVISOR));
+        }
+        return ZERO;
     }
 
     private Map<String, AssumptionCost> loadProfitAssumptions() {
@@ -902,11 +1717,11 @@ public class FinanceEstimateService {
         return map;
     }
 
-    private Map<String, BigDecimal> loadRefundRates() {
+    private Map<String, RefundRateService.ParentRefundStat> loadRefundRateStats() {
         try {
-            Map<String, BigDecimal> result = new HashMap<>();
-            refundRateService.ratesByParent().forEach((sku, rate) -> result.put(
-                    sku.trim().toUpperCase(Locale.ROOT), rate));
+            Map<String, RefundRateService.ParentRefundStat> result = new HashMap<>();
+            refundRateService.statsByParent().forEach((sku, stat) -> result.put(
+                    sku.trim().toUpperCase(Locale.ROOT), stat));
             return result;
         } catch (DataAccessException ignored) {
             // Historical finance rates remain available when no comparable return tables exist.
@@ -1020,12 +1835,18 @@ public class FinanceEstimateService {
         }
 
         int addDays(Set<LocalDate> covered, LocalDate lower, LocalDate upper) {
+            return addNewDays(covered, lower, upper).size();
+        }
+
+        List<LocalDate> addNewDays(Set<LocalDate> covered, LocalDate lower, LocalDate upper) {
             LocalDate last = earlier(end, upper);
-            int before = covered.size();
+            List<LocalDate> added = new ArrayList<>();
             for (LocalDate day = later(start, lower); !day.isAfter(last); day = day.plusDays(1)) {
-                covered.add(day);
+                if (covered.add(day)) {
+                    added.add(day);
+                }
             }
-            return covered.size() - before;
+            return added;
         }
     }
 
@@ -1042,16 +1863,19 @@ public class FinanceEstimateService {
 
     }
 
-    private record SourceCutoffs(LocalDate orders, LocalDate ads, LocalDate wfs, LocalDate storage) {}
+    private record SourceCutoffs(LocalDate orders, LocalDate ads, LocalDate wfs, LocalDate storage, LocalDate returns) {}
 
     private record OrderAgg(BigDecimal qty, BigDecimal revUsd, BigDecimal grossCommission, BigDecimal promotedQty,
-                            BigDecimal qtyWithoutWfs, BigDecimal revWithoutStorage) {
-        static final OrderAgg EMPTY = new OrderAgg(ZERO, ZERO, ZERO, ZERO, ZERO, ZERO);
+                            BigDecimal qtyWithoutWfs, BigDecimal revWithoutStorage,
+                            BigDecimal revWithoutReturns, BigDecimal qtyWithoutReturns, BigDecimal grossCommWithoutReturns) {
+        static final OrderAgg EMPTY = new OrderAgg(ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO);
 
         OrderAgg plus(OrderAgg other) {
             return new OrderAgg(qty.add(other.qty), revUsd.add(other.revUsd), grossCommission.add(other.grossCommission),
                     promotedQty.add(other.promotedQty), qtyWithoutWfs.add(other.qtyWithoutWfs),
-                    revWithoutStorage.add(other.revWithoutStorage));
+                    revWithoutStorage.add(other.revWithoutStorage),
+                    revWithoutReturns.add(other.revWithoutReturns), qtyWithoutReturns.add(other.qtyWithoutReturns),
+                    grossCommWithoutReturns.add(other.grossCommWithoutReturns));
         }
 
         String commissionBasis() {
@@ -1061,14 +1885,45 @@ public class FinanceEstimateService {
         }
     }
 
+    private record LiveOrderData(Map<String, OrderAgg> bySku, Map<LocalDate, Map<String, OrderAgg>> byDayAndSku) {}
+    private record LiveAdData(Map<String, BigDecimal> bySku, Map<LocalDate, BigDecimal> byDaySkuSum,
+                              Map<LocalDate, BigDecimal> totalByDay, BigDecimal total, int coveredDays) {}
+    private record SkuCostResult(BigDecimal purchaseCny, BigDecimal firstLegCny, String costBasis) {}
+    private record SkuRateModel(BigDecimal refAmtRate, BigDecimal unitRefRate, BigDecimal wfsUnit,
+                                AssumptionCost pa, SkuCalibration sc,
+                                BigDecimal returnUnitPrice, BigDecimal effectiveCommRate) {}
     private record AssumptionCost(BigDecimal purchaseCost, BigDecimal firstLeg, BigDecimal deliveryFee,
                                   BigDecimal refundRate, boolean preferManualRefundRate) {}
     private record RefundRates(BigDecimal amount, BigDecimal units, String basis) {}
     private record WfsSkuFee(BigDecimal wfsFeeUsd, BigDecimal reimbUsd, BigDecimal disposalUsd, BigDecimal otherUsd) {
         static final WfsSkuFee ZERO_FEE = new WfsSkuFee(ZERO, ZERO, ZERO, ZERO);
     }
-    private record WfsActuals(Map<String, WfsSkuFee> bySku, Coverage coverage) {}
-    private record StorageActuals(Map<String, BigDecimal> bySku, Coverage coverage) {}
+    private record WfsActuals(Map<String, WfsSkuFee> bySku, Map<LocalDate, WfsSkuFee> byDay, Coverage coverage) {}
+    private record StorageActuals(Map<String, BigDecimal> bySku, Map<LocalDate, BigDecimal> byDay, Coverage coverage) {}
+    private record ReturnSkuAgg(BigDecimal qty, BigDecimal orderAmtSum, BigDecimal orderAmtQty, BigDecimal totalRefundAmt) {
+        static final ReturnSkuAgg EMPTY = new ReturnSkuAgg(ZERO, ZERO, ZERO, ZERO);
+
+        ReturnSkuAgg plus(ReturnSkuAgg other) {
+            return new ReturnSkuAgg(qty.add(other.qty), orderAmtSum.add(other.orderAmtSum),
+                    orderAmtQty.add(other.orderAmtQty), totalRefundAmt.add(other.totalRefundAmt));
+        }
+
+        BigDecimal preTaxUsd(BigDecimal fallbackUnitPrice) {
+            if (isZero(qty)) return ZERO;
+            BigDecimal remainingQty = qty.subtract(orderAmtQty);
+            if (remainingQty.signum() <= 0) {
+                return orderAmtSum;
+            }
+            BigDecimal unit = positive(fallbackUnitPrice)
+                    ? fallbackUnitPrice
+                    : safeDiv(totalRefundAmt, qty.multiply(PRETAX_REFUND_DIVISOR));
+            return orderAmtSum.add(remainingQty.multiply(unit));
+        }
+    }
+    private record ReturnActuals(Map<String, ReturnSkuAgg> bySku, Map<LocalDate, Map<String, ReturnSkuAgg>> byDayAndSku,
+                                 Coverage coverage) {
+        static final ReturnActuals EMPTY = new ReturnActuals(Map.of(), Map.of(), Coverage.EMPTY);
+    }
 
     private static final class StorageWindow {
         final DateRange period;
@@ -1126,7 +1981,7 @@ public class FinanceEstimateService {
             Map<String, SkuCalibration> bySku,
             Map<String, AssumptionCost> assumptions,
             Map<String, BigDecimal> productDeliveryFees,
-            Map<String, BigDecimal> refundRatesBySku,
+            Map<String, RefundRateService.ParentRefundStat> refundStatsBySku,
             Map<String, List<FinanceCommissionRuleService.Rule>> commissionRules,
             Map<String, String> itemsBySku
     ) {}

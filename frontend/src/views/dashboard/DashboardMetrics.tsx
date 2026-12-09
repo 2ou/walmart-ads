@@ -18,6 +18,14 @@ const SALES_METRICS = [
   { key: 'orders', label: '订单数' },
 ];
 
+const RETURN_METRICS = [
+  { key: 'completed-rate', label: '已完成退款率' },
+  { key: 'refund-amount', label: '已退款金额' },
+  { key: 'pending', label: '处理中' },
+  { key: 'seller-amount', label: '卖家承担' },
+  { key: 'affected', label: '受影响范围' },
+];
+
 const PRODUCT_METRICS = [
   { key: 'parents', label: '产品组' },
   { key: 'variants', label: 'SKU 变体' },
@@ -109,7 +117,7 @@ function GenericMetricsIsland({
     : metrics.map((m) => toCardItem(m, m.label, accentKey));
 
   return (
-    <div aria-label={ariaLabel} aria-busy={metrics === null}>
+    <div className="wb-metrics-island" role="group" aria-label={ariaLabel} aria-busy={metrics === null}>
       <MetricCardGrid columns={columns} items={items} />
     </div>
   );
@@ -130,7 +138,7 @@ export function DashboardMetrics({ metrics }: { metrics: DashboardMetric[] | nul
     return toCardItem(metric, label, 'revenue');
   });
   return (
-    <div aria-label="经营指标" aria-busy={metrics === null}>
+    <div className="wb-metrics-island" role="group" aria-label="经营指标" aria-busy={metrics === null}>
       <MetricCardGrid items={items} />
     </div>
   );
@@ -254,7 +262,7 @@ export function ReturnMetrics({ metrics }: { metrics: DashboardMetric[] | null }
       ariaLabel="退款率概览指标"
       metrics={metrics}
       columns={5}
-      skeletonCount={5}
+      placeholders={RETURN_METRICS}
     />
   );
 }

@@ -22,9 +22,7 @@ output/
 .ai_enc_key
 .walmart-ads/
 
-# --- python forecast-service virtual env / caches ---
-forecast-service/.venv/
-forecast-service/__pycache__/
+# --- python caches ---
 __pycache__/
 
 # --- debug dumps / build artifacts (not source) ---

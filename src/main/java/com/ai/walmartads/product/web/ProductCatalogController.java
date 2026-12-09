@@ -6,6 +6,7 @@ import com.ai.walmartads.shared.api.ApiResponse;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -84,6 +85,17 @@ public class ProductCatalogController {
             @RequestBody SaveProfitAssumptionRequest request
     ) {
         return ApiResponse.ok(productCatalogService.saveProfitAssumption(request));
+    }
+
+    /**
+     * 删除整款（父 SKU）：移除该款在当前与历史版本中的全部产品记录。
+     * 订单、库存、广告等经营历史不受影响；再次导入含该款的表格时会重新出现。
+     */
+    @DeleteMapping("/parent/{parentSku}")
+    public ApiResponse<ProductCatalogService.StyleDeletionResult> deleteStyle(
+            @PathVariable String parentSku
+    ) {
+        return ApiResponse.ok(productCatalogService.deleteStyle(parentSku));
     }
 
     @PatchMapping("/{id}/cutting-yield")

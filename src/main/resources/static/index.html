@@ -8,12 +8,16 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232f90ff'/%3E%3Cpath d='M14 18h9l4 25 5-17h7l5 17 4-25h9L50 49H39l-4-13-4 13H20z' fill='%23edf4ff'/%3E%3C/svg%3E">
   <title>沃尔玛工作台</title>
 
-  <link rel="stylesheet" href="app.css?v=20261120-available-stock">
-  <link rel="stylesheet" href="finance.css?v=20261125-ui">
-  <link rel="stylesheet" href="returns.css">
-  <link rel="stylesheet" href="dist/workbench-ui.css?v=20261125-db-scope">
-  <link rel="stylesheet" href="workbench-surfaces.css?v=20261125-db-scope">
-  <link rel="stylesheet" href="workbench-shell.css?v=20261125-ui">
+  <link rel="stylesheet" href="app.css?v=20261201-transit-modal">
+  <link rel="stylesheet" href="finance.css?v=20261202-tooltip-fix">
+  <link rel="stylesheet" href="returns.css?v=20261125-analytics-loading">
+  <link rel="stylesheet" href="dist/workbench-ui.css?v=20261204-wfs-fee-diag3">
+  <link rel="stylesheet" href="workbench-surfaces.css?v=20261201-transit-modal">
+  <link rel="stylesheet" href="workbench-shell.css?v=20261207-sales-date">
+  <link rel="stylesheet" href="workbench-date-controls.css?v=20261125-dates">
+  <link rel="stylesheet" href="data-center.css?v=20261126-unified">
+  <link rel="stylesheet" href="data-center-imports.css?v=20261202-return-diff">
+  <link rel="stylesheet" href="data-center-wfs.css?v=20261126-unified">
 </head>
 <body class="workbench">
   <a href="#main" class="skip-link">跳到主要内容</a>
@@ -85,13 +89,17 @@
                 </button>
               </div>
             </div>
-            <button class="nav-group-toggle" type="button" aria-expanded="false" aria-controls="sidebar-wfs" data-nav-group="wfs">
+            <button class="nav-group-toggle" type="button" aria-expanded="true" aria-controls="sidebar-wfs" data-nav-group="wfs">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16v12H4z"/><path d="M7 7V4h10v3M8 11h8M8 15h5"/></svg>
               <span>WFS</span>
               <span class="nav-caret" aria-hidden="true"></span>
             </button>
-            <div class="nav-sublist" id="sidebar-wfs" data-nav-sublist="wfs" data-collapsed="true">
+            <div class="nav-sublist" id="sidebar-wfs" data-nav-sublist="wfs" data-collapsed="false">
               <div class="nav-sublist-inner">
+                <button class="nav-button nav-subitem" type="button" data-view="wfs-fee-diagnosis">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 4 7v6c0 5 3.4 7.8 8 8.9 4.6-1.1 8-3.9 8-8.9V7l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg>
+                  <span>配送费诊断</span>
+                </button>
                 <button class="nav-button nav-subitem" type="button" data-view="wfs-settlement">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 3h14v18H5z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
                   <span>Settlement</span>
@@ -167,10 +175,6 @@
         </section>
       </nav>
       <div class="sidebar-bottom">
-        <div class="source-card">
-          <div class="source-state"><span class="source-dot" aria-hidden="true"></span>本地数据已载入</div>
-          <div class="source-time" id="sidebarSourceTime"></div>
-        </div>
         <div class="safe-mode"><span>执行模式</span><span>仅建议</span></div>
       </div>
     </div>
@@ -247,6 +251,13 @@
             </button>
           </div>
         </div>
+        <div class="topbar-sales-date" role="status" aria-atomic="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="6" width="16" height="14" rx="3"/><path d="M8 4v4m8-4v4M4 10h16m-10 4h4"/></svg>
+          <span class="topbar-sales-date-copy">
+            <span>本地销量 · 美西</span>
+            <strong id="topbarSalesDate">日期待确认</strong>
+          </span>
+        </div>
       </header>
 
       <div class="content">
@@ -298,8 +309,8 @@
           </div>
           <div class="status-banner" id="salesStatusBanner">
             <div class="status-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 19V9m5 10V5m5 14v-7m5 7V3"/><path d="M3 21h18"/></svg></div>
-            <div class="status-copy"><strong id="salesStatusHeadline">正在读取订单销量</strong><span id="salesStatusDetail">请稍候。</span></div>
-            <div class="status-range mono" id="salesDateRange"></div>
+            <div class="status-copy" role="status"><strong id="salesStatusHeadline">正在读取订单销量</strong><span id="salesStatusDetail">请稍候。</span></div>
+            <div class="status-range sales-status-range mono"><span id="salesDateRange"></span><button class="secondary-button" id="salesRetryButton" type="button" hidden>重试</button></div>
           </div>
           <div class="wb-react-root sales-metric-grid" id="salesMetricGrid"></div>
           <div class="sales-layout">
@@ -387,10 +398,10 @@
                   <input class="order-flow-date" id="orderFlowEnd" type="date" aria-label="成交结束日期">
                 </div>
                 <div class="sales-toolbar-group" id="orderFlowQuick" role="group" aria-label="快捷日期档">
-                  <button class="filter-button" type="button" data-order-flow-quick="7">近 7 天</button>
-                  <button class="filter-button active" type="button" data-order-flow-quick="30">近 30 天</button>
-                  <button class="filter-button" type="button" data-order-flow-quick="90">近 90 天</button>
-                  <button class="filter-button" type="button" data-order-flow-quick="all">全部</button>
+                  <button class="filter-button" type="button" data-order-flow-quick="7" aria-pressed="false">近 7 天</button>
+                  <button class="filter-button active" type="button" data-order-flow-quick="30" aria-pressed="true">近 30 天</button>
+                  <button class="filter-button" type="button" data-order-flow-quick="90" aria-pressed="false">近 90 天</button>
+                  <button class="filter-button" type="button" data-order-flow-quick="all" aria-pressed="false">全部</button>
                 </div>
                 <div class="sales-toolbar-group" id="orderFlowPageSize" role="group" aria-label="每页数量">
                   <button class="sales-segment-button" type="button" data-order-flow-size="20" aria-pressed="false">20</button>
@@ -682,7 +693,7 @@
                 </div>
               </div>
             </div>
-            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="inventoryByStyleTitle">
+            <div class="table-scroll inventory-style-scroll" tabindex="0" role="region" aria-labelledby="inventoryByStyleTitle">
               <table class="inventory-table inventory-bystyle-table">
                 <thead id="inventoryByStyleHead"><tr>
                   <th class="bystyle-sortable" data-sort="parentSku">款号与商品<span class="bystyle-sort-ind"></span></th>
@@ -699,6 +710,7 @@
                   <th class="num bystyle-sortable" data-sort="cumulativeRefundRate" title="来自退款率分析的累计款号退款率：退款导入时间窗内 已退款件数 ÷ 订单销量（无退款记录=0%，无退款数据=—）">累计退款率<span class="bystyle-sort-ind"></span></th>
                 </tr></thead>
                 <tbody id="inventoryByStyleBody"></tbody>
+                <tfoot id="inventoryByStyleFoot"></tfoot>
               </table>
             </div>
             <div class="table-footer inventory-window-pagination" id="inventoryWindowPagination">
@@ -880,7 +892,7 @@
           <section class="panel table-panel" aria-labelledby="productCatalogTitle">
             <div class="panel-header">
               <div><h2 class="panel-title" id="productCatalogTitle">服装产品组目录</h2><p class="panel-subtitle">父 SKU 标记主体；详情按颜色切换图片，并在颜色组内核对尺码 SKU</p></div>
-              <div class="product-catalog-toolbar"><div class="product-catalog-filters"><div class="table-tools"><label class="sr-only" for="productSearch">模糊搜索款号、变体 SKU、产品 ID、颜色、尺码或标题</label><input class="search-input" id="productSearch" type="search" placeholder="模糊搜索款号、变体或颜色，如 6066"></div><div class="product-tag-filter-group" id="productTagFilters" role="group" aria-label="产品经营标签筛选"><button class="filter-button active" type="button" data-product-tag-filter="all">全部</button><button class="filter-button" type="button" data-product-tag-filter="clearance">清货款</button><button class="filter-button" type="button" data-product-tag-filter="spring-summer">春夏款</button><button class="filter-button" type="button" data-product-tag-filter="autumn-winter">秋冬款</button><button class="filter-button" type="button" data-product-tag-filter="all-season">四季款</button><button class="filter-button" type="button" data-product-tag-filter="seasonal">待标季节</button></div><div class="product-strikethrough-filter"><label for="productStrikethroughFilter">划线价</label><select id="productStrikethroughFilter"><option value="all">全部</option><option value="has">有划线价</option><option value="none">无划线价</option></select></div></div><div class="view-mode-toggle" role="group" aria-label="产品目录显示方式"><button type="button" class="view-mode-btn is-active" data-view-mode="card" aria-pressed="true" title="卡片视图"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>卡片</button><button type="button" class="view-mode-btn" data-view-mode="list" aria-pressed="false" title="列表视图"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>列表</button></div></div>
+              <div class="product-catalog-toolbar"><div class="product-catalog-filters"><div class="table-tools"><label class="sr-only" for="productSearch">模糊搜索款号、变体 SKU、产品 ID、颜色、尺码或标题</label><input class="search-input" id="productSearch" type="search" placeholder="模糊搜索款号、变体或颜色，如 6066"></div><div class="product-tag-filter-group" id="productTagFilters" role="group" aria-label="产品经营标签筛选"><button class="filter-button active" type="button" data-product-tag-filter="all">全部</button><button class="filter-button" type="button" data-product-tag-filter="clearance">清货款</button><button class="filter-button" type="button" data-product-tag-filter="spring-summer">春夏款</button><button class="filter-button" type="button" data-product-tag-filter="autumn-winter">秋冬款</button><button class="filter-button" type="button" data-product-tag-filter="all-season">四季款</button><button class="filter-button" type="button" data-product-tag-filter="seasonal">待标季节</button></div><div class="product-strikethrough-filter"><label for="productStrikethroughFilter">划线价</label><select id="productStrikethroughFilter"><option value="all">全部</option><option value="has">有划线价</option><option value="none">无划线价</option></select></div><div class="product-sort-control"><label for="productSortSelect">排序</label><select id="productSortSelect"><option value="sku-asc">款号 (默认)</option><option value="margin-desc">毛利率从高到低</option><option value="profit-desc">毛利额从高到低</option><option value="price-desc">售价从高到低</option><option value="price-asc">售价从低到高</option><option value="refund-desc">累计退款率从高到低</option><option value="variants-desc">变体数从多到少</option><option value="launch-desc">最新开售优先</option></select></div></div><div class="view-mode-toggle" role="group" aria-label="产品目录显示方式"><button type="button" class="view-mode-btn is-active" data-view-mode="card" aria-pressed="true" title="卡片视图"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>卡片</button><button type="button" class="view-mode-btn" data-view-mode="list" aria-pressed="false" title="列表视图"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>列表</button></div></div>
             </div>
             <div class="product-card-grid" id="productCatalogBody" aria-live="polite"></div>
             <div class="table-footer"><span id="productTableCount">0 条结果</span><div class="pagination"><button id="productPrevPage" type="button">上一页</button><span id="productPageText" class="mono">1 / 1</span><button id="productNextPage" type="button">下一页</button></div></div>
@@ -905,6 +917,7 @@
                   刷新数据
                 </button>
                 <button class="primary-button" id="productDashboardOperation" type="button">记一条操作</button>
+                <button class="danger-button" id="productDashboardDelete" type="button" title="删除整款，并清理其订单、库存与广告数据（财务利润保留）">删除这款</button>
               </div>
             </header>
             <nav class="product-dashboard-nav" aria-label="款号仪表盘章节">
@@ -939,6 +952,10 @@
           <div id="wfs-storage-root" class="wb-react-root"></div>
         </section>
 
+        <section class="view wfs-view" id="view-wfs-fee-diagnosis" aria-labelledby="pageTitle">
+          <div id="wfs-fee-diagnosis-root" class="wb-react-root"></div>
+        </section>
+
         <section class="view agent-workspace-view" id="view-agent" aria-labelledby="pageTitle">
           <div id="agent-root" class="wb-react-root"></div>
         </section>
@@ -951,22 +968,73 @@
                 <span class="finance-account-badge" id="financeAccountBadge"></span>
                 <p class="finance-scope-meta" id="financeScopeMeta" role="status">正在加载财务利润数据…</p>
               </div>
-              <label class="finance-toggle-check">
-                <input id="financeIncludeEstimate" type="checkbox" role="switch" checked>
-                <span>含未结账预估</span>
-              </label>
-            </div>
-            <div class="finance-range-controls">
-              <div class="finance-presets" id="financePresets" role="group" aria-label="快捷财务账期"></div>
-              <div class="finance-month-pickers" role="group" aria-label="自定义起止账期">
-                <label class="finance-field" for="financeStartMonth">起始账期
-                  <select id="financeStartMonth"></select>
-                </label>
-                <label class="finance-field" for="financeEndMonth">结束账期
-                  <select id="financeEndMonth"></select>
+              <div class="finance-heading-actions">
+                <div class="finance-presets finance-mode-switch" id="financeViewMode" role="group" aria-label="财务统计口径">
+                  <button class="finance-preset-btn active" type="button" data-fin-mode="period" aria-pressed="true">按固定账期</button>
+                  <button class="finance-preset-btn" type="button" data-fin-mode="custom" aria-pressed="false">按自定义时间</button>
+                </div>
+                <label class="finance-toggle-check" id="financeIncludeEstimateWrap">
+                  <input id="financeIncludeEstimate" type="checkbox" role="switch" checked>
+                  <span>包含未结账账期</span>
                 </label>
               </div>
             </div>
+            <div class="finance-range-controls" id="financePeriodControls">
+              <div class="finance-presets" id="financePresets" role="group" aria-label="快捷财务账期"></div>
+              <div class="finance-month-pickers" role="group" aria-label="自定义起止账期">
+                <label class="finance-field" for="financeStartMonth">起始账期
+                  <select id="financeStartMonth" data-wb-period></select>
+                </label>
+                <label class="finance-field" for="financeEndMonth">结束账期
+                  <select id="financeEndMonth" data-wb-period></select>
+                </label>
+              </div>
+            </div>
+            <form class="finance-custom-controls" id="financeCustomControls" hidden aria-label="自定义时间周期利润查询">
+              <div class="finance-custom-row">
+                <div class="finance-presets" id="financeCustomPresets" role="group" aria-label="快捷时间区间">
+                  <button class="finance-preset-btn" type="button" data-custom-preset="7d" aria-pressed="false">近7天</button>
+                  <button class="finance-preset-btn" type="button" data-custom-preset="14d" aria-pressed="false">近14天</button>
+                  <button class="finance-preset-btn active" type="button" data-custom-preset="30d" aria-pressed="true">近30天</button>
+                  <button class="finance-preset-btn" type="button" data-custom-preset="60d" aria-pressed="false">近60天</button>
+                  <button class="finance-preset-btn" type="button" data-custom-preset="thisMonth" aria-pressed="false">本自然月</button>
+                  <button class="finance-preset-btn" type="button" data-custom-preset="lastMonth" aria-pressed="false">上自然月</button>
+                </div>
+                <div class="finance-custom-dates" role="group" aria-label="自定义起止日期">
+                  <label class="finance-field" for="financeCustomStartDate">开始日期
+                    <input id="financeCustomStartDate" type="date" required>
+                  </label>
+                  <label class="finance-field" for="financeCustomEndDate">结束日期
+                    <input id="financeCustomEndDate" type="date" required aria-describedby="financeCustomStatus">
+                  </label>
+                  <div class="finance-custom-btns">
+                    <button class="finance-est-apply" id="financeCustomApply" type="submit">计算利润</button>
+                    <button class="finance-est-reset" id="financeCustomReset" type="button">重置</button>
+                  </div>
+                </div>
+              </div>
+              <div class="finance-custom-options">
+                <label class="finance-toggle-check finance-toggle-compact" title="自动排除晚于最近广告结算日的日期，避免广告尚未出账导致利润偏高">
+                  <input id="financeCustomOnlySettledAd" type="checkbox" role="switch" checked>
+                  <span>仅算已结算广告日</span>
+                </label>
+                <label class="finance-toggle-check finance-toggle-compact" title="系统累计退款样本销量低于 100 件且已维护手工退款率时，优先采用手工退款率">
+                  <input id="financeCustomPreferManualRefund" type="checkbox" role="switch" checked>
+                  <span>低样本用手工退款率</span>
+                </label>
+                <div class="finance-custom-params">
+                  <label class="finance-est-field finance-est-field-inline" for="financeCustomFx">
+                    <span>汇率</span>
+                    <input id="financeCustomFx" type="number" step="0.0001" min="0.0001" placeholder="默认">
+                  </label>
+                  <label class="finance-est-field finance-est-field-inline" for="financeCustomOffsite">
+                    <span>站外费 (¥)</span>
+                    <input id="financeCustomOffsite" type="number" step="0.01" value="0.00">
+                  </label>
+                </div>
+                <span class="finance-coverage-note" id="financeCustomStatus" role="status"></span>
+              </div>
+            </form>
           </section>
 
           <div class="finance-estimate-bar" id="financeEstimateBar" hidden></div>
@@ -978,10 +1046,10 @@
               <div class="finance-panel-head">
                 <div>
                   <h2 class="finance-panel-title" id="financeTrendTitle">账号月度营收与毛利趋势</h2>
-                  <p class="finance-panel-sub">选择图中月份可切换账期。</p>
+                  <p class="finance-panel-sub" id="financeTrendSub">选择图中月份可切换账期。</p>
                 </div>
                 <div class="finance-chart-actions">
-                  <div class="finance-legend">
+                  <div class="finance-legend" id="financeTrendLegend">
                     <span class="finance-legend-item"><span class="finance-legend-swatch rev"></span>营收(¥)</span>
                     <span class="finance-legend-item"><span class="finance-legend-swatch pos"></span>盈利</span>
                     <span class="finance-legend-item"><span class="finance-legend-swatch neg"></span>亏损</span>
@@ -995,7 +1063,7 @@
                 </div>
               </div>
               <div class="finance-chart-wrap" id="financeTrendChart"></div>
-              <div class="finance-chart-foot">
+              <div class="finance-chart-foot" id="financeTrendFoot">
                 <span>空心圆点表示只有店铺汇总，斜纹柱为未结账预估</span>
                 <span>月份为沃尔玛回款账期标签，自然月对比请按交易日期筛选</span>
               </div>
@@ -1016,7 +1084,7 @@
             <div class="finance-panel-head">
               <div>
                 <h2 class="finance-panel-title" id="financeStylesTitle">款号利润明细</h2>
-                <p class="finance-panel-sub">选择款号的月度趋势可查看历史利润与费用。</p>
+                <p class="finance-panel-sub" id="financeStyleSourceNote">选择款号的月度趋势可查看历史利润与费用。</p>
               </div>
             </div>
             <div class="finance-notice-banner" id="financeMissingNotice" hidden role="status"></div>
@@ -1028,14 +1096,14 @@
                   <button class="finance-preset-btn" type="button" data-profit-filter="profit" aria-pressed="false">盈利款</button>
                   <button class="finance-preset-btn" type="button" data-profit-filter="loss" aria-pressed="false">亏损款</button>
                 </div>
-                <button class="finance-clearance-btn" id="financeToggleClearance" type="button" aria-pressed="false" title="一键隐藏或显示清算款（同时更新下方筛选合计）">隐藏清算款</button>
+                <button class="finance-clearance-btn active" id="financeToggleClearance" type="button" aria-pressed="true" title="一键隐藏或显示清算款（同时更新下方筛选合计）">显示清算款</button>
                 <select id="financeCategoryFilter" aria-label="按类目筛选"><option value="">全部类目</option></select>
                 <select id="financeSeasonFilter" aria-label="按季节筛选"><option value="">全部季节</option></select>
                 <select id="financeStatusFilter" aria-label="按Listing状态筛选"><option value="">全部状态</option></select>
                 <input id="financeStyleSearch" type="search" aria-label="搜索款号、标题或类目" placeholder="搜索款号 / 标题 / 类目" autocomplete="off">
               </div>
             </div>
-            <div class="finance-table-scroll finance-style-scroll" tabindex="0" role="region" aria-label="款号财务利润表">
+            <div class="finance-table-scroll finance-style-scroll" tabindex="0" role="region" aria-label="款号财务利润表" aria-describedby="financeStyleSourceNote">
               <table class="finance-table">
                 <thead id="financeStyleHead">
                   <tr>
@@ -1096,17 +1164,16 @@
         </section>
 
         <section class="view" id="view-data-center" aria-labelledby="pageTitle">
-          <div class="connector-hero data-center-hero">
+          <header class="connector-hero data-center-hero">
             <div>
-              <span class="connector-eyebrow">WORKSPACE DATA CENTER</span>
-              <h2>数据中心</h2>
-              <p>统一管理自动同步与文件补录。业务页面始终读取当前店铺的本地数据库，不会在每次打开页面时直接请求领星或供应链。</p>
+              <h2>数据同步与补录</h2>
+              <p>查看当前店铺的数据状态，管理自动同步、文件补录和执行记录。</p>
             </div>
             <div class="connector-hero-actions">
               <span class="connector-schedule"><small>自动同步</small><strong>领星按项目错峰 · 供应链 08:00</strong></span>
               <button class="secondary-button" id="refreshConnectorsButton" type="button">刷新全部状态</button>
             </div>
-          </div>
+          </header>
 
           <nav class="data-center-tabs" role="tablist" aria-label="数据中心功能" aria-orientation="horizontal">
             <button class="data-center-tab active" id="dataCenterOverviewTab" type="button" role="tab" aria-selected="true" aria-controls="dataCenterOverviewPanel" tabindex="0" data-data-center-tab="overview">数据概览</button>
@@ -1118,8 +1185,8 @@
           <div class="data-center-panel" id="dataCenterOverviewPanel" role="tabpanel" aria-labelledby="dataCenterOverviewTab" data-data-center-panel="overview">
             <div class="wb-react-root data-center-summary-grid" id="dataCenterSummary" aria-live="polite"></div>
             <section class="panel data-center-source-panel" aria-labelledby="dataCenterSourceTitle">
-              <div class="panel-header"><div><h2 class="panel-title" id="dataCenterSourceTitle">当前店铺数据源</h2><p class="panel-subtitle">自动同步为主的数据会标明最近成功时间；文件维护与兜底入口集中在“文件补录”。</p></div></div>
-              <div class="data-center-source-grid" id="dataCenterSourceGrid" aria-live="polite">
+              <div class="panel-header"><div><h2 class="panel-title" id="dataCenterSourceTitle">当前店铺数据源</h2><p class="panel-subtitle">查看来源、数据状态和可用操作。</p></div></div>
+              <div class="data-center-source-grid" id="dataCenterSourceGrid">
                 <div class="empty-grid-state"><strong>正在读取数据源</strong><span>请稍候。</span></div>
               </div>
             </section>
@@ -1131,21 +1198,21 @@
                 <div><h2 class="panel-title" id="dataCenterSyncPlanTitle">领星 MCP 同步计划</h2><p class="panel-subtitle">各项目可手动同步；商品与 WFS 库存共用商品数据。自动计划开关不影响手动同步。</p></div>
                 <button class="secondary-button" id="refreshWorkspaceSyncPlan" type="button">刷新计划</button>
               </div>
-              <div class="data-center-mcp-runtime" id="dataCenterMcpRuntime" data-tone="loading" aria-live="polite">
+              <div class="data-center-mcp-runtime" id="dataCenterMcpRuntime" data-tone="loading" role="status">
                 <span class="data-center-runtime-dot" aria-hidden="true"></span><div><strong>正在读取 MCP 请求通道</strong><small>所有领星同步任务共用同一个安全队列。</small></div>
               </div>
-              <div class="data-center-sync-plan-grid" aria-live="polite">
+              <div class="data-center-sync-plan-grid">
                 <div class="data-center-sync-plan-group" id="dataCenterSyncPlanCards">
                   <div class="empty-grid-state"><strong>正在读取同步计划</strong><span>请稍候。</span></div>
                 </div>
                 <div class="data-center-sync-plan-group" id="dataCenterWfsMcp">
-                  <article class="data-center-sync-plan-card data-center-wfs-mcp-card">
-                    <div class="data-center-sync-plan-head"><div><span>每 6 小时 · 领星 MCP</span><strong>WFS 货件</strong></div></div>
+                  <article class="data-center-sync-plan-card data-center-wfs-mcp-card" aria-busy="true">
+                    <div class="data-center-sync-plan-head"><div><h3>WFS 货件</h3><span>每 6 小时 · 领星 MCP</span></div></div>
                     <p class="wfs-mcp-note">正在读取同步状态…</p>
                   </article>
                 </div>
                 <div class="data-center-sync-plan-group" id="dataCenterDomesticMcp">
-                  <article class="data-center-sync-plan-card" aria-busy="true"><div class="data-center-sync-plan-head"><div><span>每 6 小时 · 领星 MCP</span><strong>领星国内仓库存</strong></div></div><p>正在读取同步状态…</p></article>
+                  <article class="data-center-sync-plan-card" aria-busy="true"><header class="data-center-sync-plan-head"><div><h3>领星国内仓库存</h3><span>每 6 小时 · 领星 MCP</span></div></header><p class="data-center-sync-note">正在读取同步状态…</p></article>
                 </div>
               </div>
               <div class="data-center-init-card" id="dataCenterInitialization">
@@ -1165,20 +1232,25 @@
           </div>
 
           <div class="data-center-panel" id="dataCenterUploadPanel" role="tabpanel" aria-labelledby="dataCenterUploadTab" data-data-center-panel="uploads" hidden>
-            <div class="section-intro data-center-upload-intro">
-              <div><h2>文件补录</h2><p>产品资料和月度退款通过页面上传维护；生产订单、WFS 货件和国内仓库存仅在自动同步不可用时作为兜底。</p></div>
+            <section class="panel data-center-upload-card" aria-labelledby="dataCenterFileUploadTitle">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title" id="dataCenterFileUploadTitle">上传文件</h2>
+                  <p class="panel-subtitle">产品资料和月度退款可直接补录。其他文件可在自动同步不可用时补录。</p>
+                </div>
+              </div>
               <div class="import-action-cluster">
                 <div class="import-scope" data-import-control>
                   <button class="secondary-button import-scope-trigger" type="button" aria-expanded="false" aria-controls="pageImportScope">
                     <span class="import-scope-label">补录类型</span>
-                    <span class="import-scope-count" data-import-count>1/5</span>
+                    <span class="import-scope-count" data-import-selection>产品资料</span>
                     <span class="import-scope-chevron" aria-hidden="true">⌄</span>
                   </button>
                   <div class="import-scope-popover" id="pageImportScope" hidden>
-                    <div class="import-scope-header"><strong>选择补录类型</strong><span>类型单选 · 同类文件可多选</span></div>
+                    <div class="import-scope-header"><strong>选择补录类型</strong></div>
                     <div class="import-source-groups" data-import-options></div>
                     <div class="import-scope-footer">
-                      <span class="import-scope-note">每次选择一种文件类型；同类型可以一次上传多个工作簿。</span>
+                      <span class="import-scope-note">所有补录类型均支持一次多选或拖拽多份 XLSX 工作簿。</span>
                       <div class="import-scope-actions"><button class="import-text-button" type="button" data-import-action="all">默认类型</button><button class="import-text-button" type="button" data-import-action="clear">清空</button></div>
                     </div>
                   </div>
@@ -1187,10 +1259,10 @@
                   <button class="import-help-button" type="button" aria-label="查看文件补录说明" aria-describedby="pageImportHelp">i</button>
                   <div class="import-help-tooltip" id="pageImportHelp" role="tooltip">
                     <strong>自动同步与文件补录</strong>
-                    <p>页面上传只在请求内解析，不创建本地文件；产品资料会先展示完整差异，确认后才写入。</p>
+                    <p>页面上传只在请求内解析，不创建本地文件；产品资料支持多份工作簿合并预览差异，确认后才写入。</p>
                     <ul class="import-help-paths">
-                      <li><span>产品资料</span><code>按款号上传完整 SKU 清单；新增 / 修改 / 停用预览后确认</code></li>
-                      <li><span>月度退款</span><code>上传 Customer returns-YYYYMM.xlsx</code></li>
+                      <li><span>产品资料</span><code>按款号上传完整 SKU 清单，支持多选或拖拽；合并预览后确认</code></li>
+                      <li><span>月度退款</span><code>上传 Customer returns-YYYYMM.xlsx（可多选或拖拽）</code></li>
                       <li><span>生产订单</span><code>供应链自动同步为主；更新的上传文件可临时接管补货计算</code></li>
                       <li><span>WFS 货件</span><code>领星 MCP 为主，补录请使用领星导出的原始货件 XLSX</code></li>
                       <li><span>国内仓库存</span><code>领星自动同步为主；仅页面上传兜底</code></li>
@@ -1199,37 +1271,51 @@
                   </div>
                 </div>
                 <input id="workspaceImportFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
-                <button class="primary-button" id="uploadImportPageButton" type="button">选择文件上传（可多选）</button>
+                <button class="primary-button" id="uploadImportPageButton" type="button">上传并预览产品差异（可多选）</button>
               </div>
-            </div>
-            <div class="data-center-fallbacks">
-              <div class="domestic-sync-bar" id="domesticSyncBar" data-tone="loading" aria-live="polite">
-                <span class="domestic-sync-dot" aria-hidden="true"></span>
-                <div class="domestic-sync-copy"><strong id="domesticSyncTitle">正在读取国内仓库存数据源…</strong><small id="domesticSyncDetail">自动同步为主，上传文件为兜底。</small></div>
-                <button class="secondary-button" id="openLingxingInventoryButton" type="button">打开领星库存明细</button>
+              <div class="data-center-dropzone-wrap">
+                <button class="data-center-dropzone" id="dataCenterDropzone" type="button" aria-describedby="dataCenterDropzoneHint">
+                  <span class="data-center-dropzone-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  </span>
+                  <span class="data-center-dropzone-copy">
+                    <strong id="dataCenterDropzoneTitle">拖拽 1 个或多个「产品资料」XLSX 到此处，或点击选择文件</strong>
+                    <small id="dataCenterDropzoneHint">支持多选与拖拽批量上传 · 产品资料将合并预览差异后确认写入 · 仅支持 .xlsx 工作簿</small>
+                  </span>
+                  <span class="data-center-dropzone-action" id="dataCenterDropzoneAction">选择文件（可多选）</span>
+                </button>
               </div>
-              <div class="domestic-sync-bar" id="wfsShipmentSyncBar" data-tone="loading" aria-live="polite">
-                <span class="domestic-sync-dot" aria-hidden="true"></span>
-                <div class="domestic-sync-copy"><strong id="wfsShipmentSyncTitle">正在读取 WFS 货件数据源…</strong><small id="wfsShipmentSyncDetail">领星 MCP 每 6 小时同步，原始货件 XLSX 仅用于应急补录。</small></div>
-                <button class="secondary-button" id="openLingxingWfsButton" type="button">前往领星导出</button>
+            </section>
+            <section class="panel return-import-summary-card" id="returnImportSummaryCard" hidden aria-labelledby="returnImportSummaryTitle" aria-live="polite">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title" id="returnImportSummaryTitle">月度退款导入变化说明</h2>
+                  <p class="panel-subtitle" id="returnImportSummaryMeta"></p>
+                </div>
+                <button class="secondary-button return-import-dismiss" id="returnImportSummaryClose" type="button">收起</button>
               </div>
-            </div>
+              <div class="return-import-summary-body" id="returnImportSummaryBody"></div>
+            </section>
           </div>
 
           <div class="data-center-panel" id="dataCenterHistoryPanel" role="tabpanel" aria-labelledby="dataCenterHistoryTab" data-data-center-panel="history" hidden>
             <section class="panel data-center-history-panel" aria-labelledby="workspaceSyncHistoryTitle">
               <div class="panel-header"><div><h2 class="panel-title" id="workspaceSyncHistoryTitle">领星 MCP 同步记录</h2><p class="panel-subtitle">商品、销量、广告、WFS 库存与货件、国内仓库存和评价的执行结果。</p></div></div>
-              <div class="data-center-workspace-run-list" id="dataCenterWorkspaceSyncRuns" aria-live="polite"><div class="empty-grid-state"><strong>正在读取同步记录</strong><span>请稍候。</span></div></div>
-              <div class="data-center-domestic-heading"><strong>国内仓同步记录</strong><span>包含切换至 MCP 前的历史记录</span></div>
-              <div class="connector-audit-list data-center-audit-list" id="domesticMcpRunHistoryList" aria-live="polite"><div class="connector-audit-row"><span>正在读取执行记录</span></div></div>
+              <div class="data-center-workspace-run-list" id="dataCenterWorkspaceSyncRuns" role="region" tabindex="0" aria-labelledby="workspaceSyncHistoryTitle" aria-live="polite"><div class="empty-grid-state"><strong>正在读取同步记录</strong><span>请稍候。</span></div></div>
             </section>
-            <section class="panel data-center-history-panel" aria-labelledby="connectorHistoryTitle">
-              <div class="panel-header"><div><h2 class="panel-title" id="connectorHistoryTitle">采集连接器记录</h2><p class="panel-subtitle">供应链采集结果；迁移前的 WFS 货件记录仍保留到期。</p></div></div>
-              <div class="connector-audit-list data-center-audit-list" id="connectorRunHistoryList" aria-live="polite"><div class="connector-audit-row"><span>正在读取执行记录</span></div></div>
-            </section>
-            <section class="panel table-panel" aria-labelledby="batchTitle">
+            <div class="data-center-archive-grid">
+              <section class="panel data-center-history-panel" aria-labelledby="domesticSyncHistoryTitle">
+                <div class="panel-header"><div><h2 class="panel-title" id="domesticSyncHistoryTitle">国内仓历史同步</h2><p class="panel-subtitle">切换至领星 MCP 前的国内仓库存记录。</p></div></div>
+                <div class="connector-audit-list data-center-audit-list" id="domesticMcpRunHistoryList" role="region" tabindex="0" aria-labelledby="domesticSyncHistoryTitle" aria-live="polite"><div class="empty-grid-state"><strong>正在读取执行记录</strong></div></div>
+              </section>
+              <section class="panel data-center-history-panel" aria-labelledby="connectorHistoryTitle">
+                <div class="panel-header"><div><h2 class="panel-title" id="connectorHistoryTitle">采集连接器记录</h2><p class="panel-subtitle">供应链采集结果及迁移前保留的 WFS 货件记录。</p></div></div>
+                <div class="connector-audit-list data-center-audit-list" id="connectorRunHistoryList" role="region" tabindex="0" aria-labelledby="connectorHistoryTitle" aria-live="polite"><div class="empty-grid-state"><strong>正在读取执行记录</strong></div></div>
+              </section>
+            </div>
+            <section class="panel table-panel data-center-history-panel" aria-labelledby="batchTitle">
               <div class="panel-header"><div><h2 class="panel-title" id="batchTitle">文件补录记录</h2><p class="panel-subtitle">数据库保存文件哈希、补录结果和结构化数据，不在本地创建上传副本。</p></div><button class="secondary-button" id="refreshBatchesButton" type="button">刷新记录</button></div>
-              <div class="table-scroll" tabindex="0" role="region" aria-labelledby="batchTitle"><table><thead><tr><th>批次</th><th>开始时间</th><th>状态</th><th class="num">发现</th><th class="num">导入</th><th class="num">跳过</th><th class="num">失败</th></tr></thead><tbody id="batchBody"></tbody></table></div>
+              <div class="table-scroll data-center-batch-scroll" tabindex="0" role="region" aria-labelledby="batchTitle"><table><thead><tr><th scope="col">批次</th><th scope="col">开始时间</th><th scope="col">状态</th><th scope="col" class="num">发现</th><th scope="col" class="num">导入</th><th scope="col" class="num">跳过</th><th scope="col" class="num">失败</th></tr></thead><tbody id="batchBody"></tbody></table></div>
             </section>
           </div>
         </section>
@@ -1291,6 +1377,20 @@
     <div class="dialog-actions">
       <button class="filter-button" id="exportConfirmCancel" type="button">取消</button>
       <button class="primary-button" id="exportConfirmSubmit" type="button">确认导出</button>
+    </div>
+  </dialog>
+  <dialog class="inventory-dialog" id="productDeleteDialog" aria-labelledby="productDeleteTitle">
+    <div class="dialog-header">
+      <div><h2 id="productDeleteTitle">删除这款并清理经营数据？</h2><p>该款将从产品库移除，并同时清理订单、库存与广告数据</p></div>
+      <button class="dialog-close" id="productDeleteClose" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="export-confirm-body">
+      <div class="export-file-row"><span class="export-file-label">父款号</span><code id="productDeleteSku">—</code></div>
+      <p class="export-confirm-note" id="productDeleteNote">该款全部变体 SKU 及其历史导入版本会从产品库移除，同时清理该款的订单与退货、库存快照与在途/生产/预测、广告明细与汇总。财务利润（含 WFS 结算费用）与利润假设保持不变。</p>
+    </div>
+    <div class="dialog-actions">
+      <button class="filter-button" id="productDeleteCancel" type="button">取消</button>
+      <button class="primary-button danger" id="productDeleteSubmit" type="button">确认删除</button>
     </div>
   </dialog>
   <dialog class="product-drawer production-drawer" id="productionOrderDrawer" aria-labelledby="productionOrderDrawerTitle">
@@ -1492,13 +1592,13 @@
       </section>
     </div>
   </dialog>
-  <dialog class="transit-drawer transit-compact" id="transitDrawer" aria-labelledby="transitDrawerTitle">
+  <dialog class="transit-drawer transit-compact" id="transitDrawer" closedby="any" aria-labelledby="transitDrawerTitle">
     <div class="transit-drawer-header">
-      <div><h2 id="transitDrawerTitle">路途库存明细</h2><p>到达日默认按开船时间与渠道时效推算；货代确认后可在表内直接覆盖。</p></div>
+      <div class="transit-drawer-heading"><h2 id="transitDrawerTitle">路途库存明细</h2><p>到达日默认按开船时间与渠道时效推算；货代确认后可在表内直接覆盖。</p></div>
       <button class="dialog-close" id="closeTransitDrawer" type="button" aria-label="关闭路途库存明细">×</button>
     </div>
     <div class="transit-drawer-body">
-      <section class="transit-drawer-section" aria-labelledby="transitChannelTitle">
+      <section class="transit-drawer-section transit-channel-section" aria-labelledby="transitChannelTitle">
         <div class="transit-drawer-section-header">
           <h3 id="transitChannelTitle">渠道到达时效</h3>
           <button class="transit-section-toggle" id="toggleTransitChannelLeadTime" type="button" aria-expanded="false" aria-controls="transitChannelLeadTimeContent">展开</button>
@@ -1562,9 +1662,9 @@
       </div>
     </div>
   </dialog>
-  <dialog class="transit-drawer transit-sku-drawer" id="transitSkuDrawer" aria-labelledby="transitSkuDrawerTitle">
+  <dialog class="transit-drawer transit-sku-drawer" id="transitSkuDrawer" closedby="any" aria-labelledby="transitSkuDrawerTitle">
     <div class="transit-drawer-header">
-      <div><h2 id="transitSkuDrawerTitle">货件明细</h2><p id="transitSkuDrawerSummary">正在读取</p></div>
+      <div class="transit-drawer-heading"><h2 id="transitSkuDrawerTitle">货件明细</h2><p id="transitSkuDrawerSummary">正在读取</p></div>
       <button class="dialog-close" id="closeTransitSkuDrawer" type="button" aria-label="关闭货件明细">×</button>
     </div>
     <div class="transit-drawer-body">
@@ -1901,9 +2001,15 @@
   </dialog>
 
   <script type="module">
-    import { createFinanceView } from "./finance.js?v=20261125-ui";
+    import { createFinanceView } from "./finance.js?v=20261203-default-hide-clearance";
+    import {
+      focusWorkbenchDateField,
+      initializeWorkbenchDateControls,
+      refreshWorkbenchDateFields,
+    } from "./workbench-date-controls.js?v=20261125-dates";
 
     // 店铺标识独立于驾驶舱大数据请求加载，避免页头长时间停留在占位状态。
+    let workspaceDisplayName = "";
     loadWorkspaceIdentity();
     const requestedRouteAtStartup = location.hash.replace("#", "");
     const requestedProductSkuAtStartup = requestedRouteAtStartup.startsWith("products/")
@@ -1923,12 +2029,12 @@
     // 首屏只取时间边界与目标覆盖天数；并行拉取并提供异常兜底，避免任一请求异常导致整页脚本死锁。
     async function fetchBootstrapData() {
       try {
-        const response = await fetch("/api/dashboard/bootstrap");
+        const response = await fetch("/api/dashboard/bootstrap", { signal: AbortSignal.timeout(7000) });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return await response.json();
       } catch (error) {
         return {
-          meta: { workspaceId: 1, hasSalesData: false, hasAdData: false },
+          meta: { hasSalesData: null, hasAdData: false },
           defaults: { periodDays: 7, targetRoas: 5, floorRoas: 1.5, minClicks: 20, minSpend: 10 },
           daily: [],
           campaigns: [],
@@ -1938,7 +2044,7 @@
     }
     async function fetchSavedTargetDays() {
       try {
-        const response = await fetch("/api/forecast/recommendations/setting");
+        const response = await fetch("/api/forecast/recommendations/setting", { signal: AbortSignal.timeout(5000) });
         if (!response.ok) return null;
         const payload = await response.json();
         const value = Number(payload?.data?.targetDays);
@@ -2068,7 +2174,9 @@
       },
       sales: null,
       salesLoading: false,
-      salesRequestId: 0,
+      salesRequest: null,
+      salesLoadedQuery: null,
+      salesNeedsRender: false,
       inventoryCoverage: null,
       inventoryCoverageRequest: null,
       inventoryCoverageTimer: null,
@@ -2127,7 +2235,7 @@
       inventoryRisk: "all",
       inventorySearch: "",
       inventoryPage: 0,
-      inventoryPageSize: 12,
+      inventoryPageSize: 50,
       inventoryByStyleSort: { key: "parentSku", dir: "asc" },
       inventoryByStyleDetailSort: { key: "totalStock", dir: "desc" },
       inventoryStyleDashboardSku: null,
@@ -2157,6 +2265,7 @@
       productSearch: "",
       productTagFilter: "all",
       productStrikethroughFilter: "all",
+      productSort: "sku-asc",
       productViewMode: "card",
       productPage: 0,
       productPageSize: 50,
@@ -2220,6 +2329,7 @@
     // 顶部周期（最新日/自定义/7天/14天/30天）只对这三个视图真实生效，其余视图隐藏，避免出现无意义的死按钮
     titles["finance"] = "财务利润";
     titles["returns"] = "退款率分析";
+    titles["wfs-fee-diagnosis"] = "WFS · 配送费诊断";
     const PERIOD_SWITCH_VIEWS = new Set(["dashboard", "sales", "sku", "recent"]);
     const decisionCopy = {
       scale: { label: "建议放量", short: "放量", tip: "效率达标且已有订单，可小幅增加预算或竞价。", reason: "ROAS 达标且已有稳定广告订单，可进入小步增量测试。" },
@@ -2399,18 +2509,14 @@
       if (!data) return "数据截至暂无";
       return `数据截至 ${data}（美西当日 ${usTodayIso()}${data === usTodayIso() ? "" : "，尚未回传"}）`;
     }
-    /** 库内最新日是否与美西当日重合（数据已追平，而非滞后一整天） */
-    function isDataCurrentWithUsToday() {
-      const data = dataLatestIso();
-      return Boolean(data) && data === usTodayIso();
-    }
-    /** 侧栏「最新业务日」文案：含美西当日与数据滞后说明 */
-    function sourceTimeText() {
-      const data = dataLatestIso();
-      const us = usTodayIso();
-      if (!data) return `最新业务日 ${us}（暂无数据）`;
-      const synced = data === us ? "已同步至美国当日" : `数据滞后 1 天（美西当日 ${us}，次日回传）`;
-      return `最新业务日 ${data} · ${synced}`;
+    /** 页头只展示数据库里的订单业务日，不从广告日期或当天日期推断同步状态。 */
+    function renderTopbarSalesDate(meta = DATA?.meta) {
+      const root = $("#topbarSalesDate");
+      if (!root) return;
+      const value = String(meta?.orderLatestDate || "");
+      const date = meta?.hasSalesData === true && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : "";
+      const text = date ? `截至 ${date}` : meta?.hasSalesData === false ? "暂无数据" : "日期待确认";
+      if (root.textContent !== text) root.textContent = text;
     }
     /** 经营分析窗口基准日：采用订单、广告、美西日历共同覆盖的最后一天。 */
     let latest = isoDate(analysisLatestIso());
@@ -3050,7 +3156,7 @@
       const modeButtons = [["all", "全量"], ["single", "单日"], ["recent", "近期"], ["custom", "自定义"]].map(([value, label]) => `<button class="diagnosis-mode-button ${mode === value ? "active" : ""}" type="button" data-diagnosis-mode="${value}" aria-pressed="${mode === value}">${label}</button>`).join("");
       const recentDays = Math.max(1, number(state.diagnosisPresetDays) || DIAGNOSIS_DEFAULT_RECENT_DAYS);
       const allControl = `<div class="diagnosis-range-content"><span class="diagnosis-mode-note">全量统计：${range.startDate} 至 ${range.endDate}，共 ${inclusiveDays(range.startDate, range.endDate)} 个自然日。<b>完整历史累计</b>；近期（默认近 30 天）为日常查看口径，单日 / 自定义可临时切换。</span></div>`;
-      const recentControl = `<div class="diagnosis-range-content"><div class="diagnosis-period-chips" role="group" aria-label="近期诊断天数">${[1, 7, 14, 30].map((days) => `<button class="diagnosis-range-button ${recentDays === days ? "active" : ""}" type="button" data-diagnosis-recent="${days}">${days === 1 ? "最新日" : `近 ${days} 天`}</button>`).join("")}</div><span class="diagnosis-mode-note">当前固定${recentDays === 1 ? "最新业务日" : `近 ${recentDays} 天`}，不受顶部周期影响。</span></div>`;
+      const recentControl = `<div class="diagnosis-range-content"><div class="diagnosis-period-chips" role="group" aria-label="近期诊断天数">${[1, 7, 14, 30].map((days) => `<button class="diagnosis-range-button ${recentDays === days ? "active" : ""}" type="button" data-diagnosis-recent="${days}" aria-pressed="${recentDays === days}">${days === 1 ? "最新日" : `近 ${days} 天`}</button>`).join("")}</div><span class="diagnosis-mode-note">当前固定${recentDays === 1 ? "最新业务日" : `近 ${recentDays} 天`}，不受顶部周期影响。</span></div>`;
       const singleControl = `<div class="diagnosis-range-content"><div class="diagnosis-single-picker"><button class="diagnosis-day-step" type="button" data-diagnosis-day-shift="-1" aria-label="上一天" ${range.endDate <= range.minDate ? "disabled" : ""}>‹</button><label class="diagnosis-single-date" for="diagnosisSingleDate">诊断日<input id="diagnosisSingleDate" type="date" min="${range.minDate}" max="${range.maxDate}" value="${range.endDate}"></label><button class="diagnosis-day-step" type="button" data-diagnosis-day-shift="1" aria-label="下一天" ${range.endDate >= range.maxDate ? "disabled" : ""}>›</button></div><span class="diagnosis-mode-note">按所选当天的数据诊断，不再需要设置两个日期。</span></div>`;
       const customControl = `<div class="diagnosis-range-content"><div class="diagnosis-custom-fields"><label class="diagnosis-date-field" for="diagnosisStartDate">开始日期<input id="diagnosisStartDate" type="date" min="${range.minDate}" max="${range.maxDate}" value="${range.startDate}"></label><span class="diagnosis-date-divider" aria-hidden="true">至</span><label class="diagnosis-date-field" for="diagnosisEndDate">结束日期<input id="diagnosisEndDate" type="date" min="${range.minDate}" max="${range.maxDate}" value="${range.endDate}"></label><button class="secondary-button diagnosis-apply-button" id="applyDiagnosisRange" type="button">应用范围</button></div><span class="diagnosis-mode-note">适合复盘某次调整前后的连续表现。</span></div>`;
       controls.innerHTML = `<div class="diagnosis-mode-switch" role="group" aria-label="诊断时间选择方式">${modeButtons}</div>${mode === "single" ? singleControl : mode === "custom" ? customControl : mode === "all" ? allControl : recentControl}`;
@@ -4592,8 +4698,13 @@
         state.inventoryCoverage = { targetDays, loading: true };
       }
       const request = (async () => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 15000);
         try {
-          const response = await fetch(`/api/inventory/coverage?days=7&targetDays=${encodeURIComponent(targetDays)}`);
+          const response = await fetch(`/api/inventory/coverage?days=7&targetDays=${encodeURIComponent(targetDays)}`, {
+            priority: "low",
+            signal: controller.signal,
+          });
           const result = await response.json();
           if (!response.ok || !result.success) throw new Error(result.message || `HTTP ${response.status}`);
           if (targetDays !== state.inventoryTargetDays) return;
@@ -4611,6 +4722,8 @@
           state.inventoryCoverage = { targetDays, planningReady: false, error: true };
           if (state.view === "sales" && state.sales && !state.salesLoading) renderSalesTable();
           updateProductCoverageSignal();
+        } finally {
+          clearTimeout(timeout);
         }
       })();
       state.inventoryCoverageRequest = request;
@@ -4620,29 +4733,41 @@
       }
     }
 
+    let salesTableRowsCache = null;
+
     function salesFilteredRows() {
       if (!state.sales) return [];
-      const allRows = state.salesGroup === "parent" ? state.sales.parentRows : state.sales.skuRows;
+      const { salesGroup, salesStatus, salesSearch, salesSort, salesSortDirection } = state;
+      const sortAndFilter = JSON.stringify([salesGroup, salesStatus, salesSearch, salesSort, salesSortDirection]);
+      const coverage = salesSort === "availableDays" ? state.inventoryCoverage : null;
+      const cache = salesTableRowsCache;
+      if (cache?.sales === state.sales && cache.products === state.products && cache.coverage === coverage
+          && cache.targetDays === state.inventoryTargetDays && cache.sortAndFilter === sortAndFilter) {
+        return cache.rows;
+      }
+      const isParent = salesGroup === "parent";
+      const allRows = isParent ? state.sales.parentRows : state.sales.skuRows;
       const productParents = new Set((state.products?.products || []).map((p) => p.parentSku).filter(Boolean));
-      const source = productParents.size > 0 ? allRows.filter((row) => productParents.has(row.parentSku)) : allRows;
-      const query = state.salesSearch;
-      const filtered = source.filter((row) => {
-        const key = state.salesGroup === "parent" ? row.parentSku : row.sku;
-        return (state.salesStatus === "all" || row.status === state.salesStatus)
-          && fuzzySearchMatches(query, key, row.parentSku, row.sku, row.itemName, row.itemId, row.color, row.size);
+      const rows = allRows.filter((row) => {
+        const key = isParent ? row.parentSku : row.sku;
+        return (!productParents.size || productParents.has(row.parentSku))
+          && (salesStatus === "all" || row.status === salesStatus)
+          && (!salesSearch || fuzzySearchMatches(salesSearch, key, row.parentSku, row.sku, row.itemName, row.itemId, row.color, row.size));
       });
-      const direction = state.salesSortDirection === "asc" ? 1 : -1;
-      return filtered.slice().sort((a, b) => {
-        const leftKey = state.salesGroup === "parent" ? a.parentSku : a.sku;
-        const rightKey = state.salesGroup === "parent" ? b.parentSku : b.sku;
-        if (state.salesSort === "style") return compareStyleNo(leftKey, rightKey) * direction;
-        const left = state.salesSort === "availableDays" ? sharedCoverage(leftKey, state.salesGroup === "parent")?.projectedDays : a[state.salesSort];
-        const right = state.salesSort === "availableDays" ? sharedCoverage(rightKey, state.salesGroup === "parent")?.projectedDays : b[state.salesSort];
+      const direction = salesSortDirection === "asc" ? 1 : -1;
+      rows.sort((a, b) => {
+        const leftKey = isParent ? a.parentSku : a.sku;
+        const rightKey = isParent ? b.parentSku : b.sku;
+        if (salesSort === "style") return compareStyleNo(leftKey, rightKey) * direction;
+        const left = salesSort === "availableDays" ? sharedCoverage(leftKey, isParent)?.projectedDays : a[salesSort];
+        const right = salesSort === "availableDays" ? sharedCoverage(rightKey, isParent)?.projectedDays : b[salesSort];
         const leftNumber = left === null || left === undefined ? Number.NEGATIVE_INFINITY : number(left);
         const rightNumber = right === null || right === undefined ? Number.NEGATIVE_INFINITY : number(right);
         if (leftNumber !== rightNumber) return (leftNumber - rightNumber) * direction;
         return compareStyleNo(leftKey, rightKey);
       });
+      salesTableRowsCache = { sales: state.sales, products: state.products, coverage, targetDays: state.inventoryTargetDays, sortAndFilter, rows };
+      return rows;
     }
 
     function renderSalesTable() {
@@ -4758,9 +4883,33 @@
       showToast(`已导出 ${rows.length} 条销量明细`);
     }
 
+    function refreshSalesCoverage() {
+      const coverage = state.inventoryCoverage;
+      if (coverage?.targetDays === state.inventoryTargetDays && coverage.planningReady && Date.now() - coverage.fetchedAt < 30000) return;
+      loadSharedCoverage();
+    }
+
     async function loadSales() {
-      const requestId = ++state.salesRequestId;
+      const query = analysisQuery();
+      if (state.salesRequest?.query === query) return;
+      if (state.sales && state.salesLoadedQuery === query) {
+        if (state.salesNeedsRender) {
+          renderSales();
+          state.salesNeedsRender = false;
+        }
+        refreshSalesCoverage();
+        return;
+      }
+      state.salesRequest?.controller.abort();
+      const request = { query, controller: new AbortController() };
+      state.salesRequest = request;
+      const timeout = setTimeout(() => request.controller.abort(new DOMException("读取销量超时，可以重试或缩短日期范围。", "TimeoutError")), 25000);
       state.salesLoading = true;
+      state.sales = null;
+      salesTableRowsCache = null;
+      $("#salesRetryButton").hidden = true;
+      $("#salesSkuCount").textContent = "—";
+      $("#salesDateRange").textContent = analysisPeriodLabel();
       $("#salesStatusHeadline").textContent = "正在读取订单销量";
       $("#salesStatusDetail").textContent = "正在按 Order Date 汇总销售件数和订单成交价。";
       salesMetricSnapshot = null;
@@ -4772,28 +4921,41 @@
       $("#salesTrendChart").innerHTML = `<div class="empty-state"><strong>正在生成销量趋势</strong>请稍候。</div>`;
       $("#salesTableBody").innerHTML = emptyRow(11, "正在读取销量明细", "请稍候。");
       try {
-        const response = await fetch(`/api/sales/data?${analysisQuery()}`);
+        const response = await fetch(`/api/sales/data?${query}`, { signal: request.controller.signal });
         const payload = await response.json();
         if (!response.ok || !payload.success) throw new Error(payload.message || `HTTP ${response.status}`);
-        if (requestId !== state.salesRequestId) return;
+        if (request !== state.salesRequest) return;
         state.sales = payload.data;
+        state.salesLoadedQuery = query;
         state.salesPage = 0;
-        renderSales();
-        loadSharedCoverage();
+        state.salesNeedsRender = state.view !== "sales";
+        if (!state.salesNeedsRender) {
+          renderSales();
+          refreshSalesCoverage();
+        }
       } catch (error) {
-        if (requestId !== state.salesRequestId) return;
+        if (request !== state.salesRequest) return;
+        const message = request.controller.signal.reason?.name === "TimeoutError" ? request.controller.signal.reason.message : error.message;
+        state.sales = null;
+        state.salesLoadedQuery = null;
+        state.salesNeedsRender = false;
         $("#salesStatusHeadline").textContent = "销量读取失败";
-        $("#salesStatusDetail").textContent = error.message;
+        $("#salesStatusDetail").textContent = message;
+        $("#salesRetryButton").hidden = false;
         salesMetricSnapshot = [];
         if (typeof window !== "undefined" && window.workbenchReactUI?.updateSalesMetrics) {
           window.workbenchReactUI.updateSalesMetrics([]);
         } else {
           $("#salesMetricGrid").innerHTML = "";
         }
-        $("#salesTrendChart").innerHTML = `<div class="empty-state"><strong>销量趋势读取失败</strong>${escapeHtml(error.message)}</div>`;
-        $("#salesTableBody").innerHTML = emptyRow(11, "销量明细读取失败", escapeHtml(error.message));
+        $("#salesTrendChart").innerHTML = `<div class="empty-state"><strong>销量趋势读取失败</strong>${escapeHtml(message)}</div>`;
+        $("#salesTableBody").innerHTML = emptyRow(11, "销量明细读取失败", escapeHtml(message));
       } finally {
-        if (requestId === state.salesRequestId) state.salesLoading = false;
+        clearTimeout(timeout);
+        if (request === state.salesRequest) {
+          state.salesRequest = null;
+          state.salesLoading = false;
+        }
       }
     }
 
@@ -4837,7 +4999,9 @@
       const data = state.orderFlow;
       if (!data) return;
       $$("#orderFlowQuick [data-order-flow-quick]").forEach((button) => {
-        button.classList.toggle("active", button.dataset.orderFlowQuick === state.orderFlowQuick);
+        const active = button.dataset.orderFlowQuick === state.orderFlowQuick;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
       });
       $$("#orderFlowPageSize [data-order-flow-size]").forEach((button) => {
         const active = number(button.dataset.orderFlowSize) === state.orderFlowSize;
@@ -4864,6 +5028,7 @@
         startInput.max = state.orderFlowBounds.latestDate;
         endInput.max = state.orderFlowBounds.latestDate;
       }
+      refreshWorkbenchDateFields(startInput.closest(".order-flow-range"));
       const rows = data.rows || [];
       $("#orderFlowBody").innerHTML = rows.map((row) => `<tr>
           <td class="order-flow-datecell">${escapeHtml(row.orderDate || "—")}</td>
@@ -5070,8 +5235,9 @@
       if (mode === "style") {
         const styles = new Map();
         for (const row of visible) {
-          const style = styles.get(row.parentSku) || { parentSku: row.parentSku, units: 0, inStock: 0, outOfStock: 0 };
+          const style = styles.get(row.parentSku) || { parentSku: row.parentSku, units: 0, inStock: 0, outOfStock: 0, imageUrl: "" };
           style.units += row.units;
+          if (!style.imageUrl && row.imageUrl) style.imageUrl = row.imageUrl;
           if (row.units > 0) style.inStock++;
           else style.outOfStock++;
           styles.set(row.parentSku, style);
@@ -5079,7 +5245,7 @@
         const sorted = [...styles.values()].sort((a, b) => byUnits(a, b) || a.parentSku.localeCompare(b.parentSku));
         headers = '<th scope="col">款号</th><th scope="col" class="num">可售件数</th><th scope="col" class="num">有货 SKU</th><th scope="col" class="num">缺货 SKU</th>';
         body = sorted.map((style) => `<tr>
-          <th scope="row"><button class="table-link mono" type="button" data-available-parent="${escapeHtml(style.parentSku)}">${escapeHtml(style.parentSku)} <span aria-hidden="true">›</span></button></th>
+          <th scope="row"><div class="available-stock-style">${thumbTag("available-stock-thumb", style.imageUrl, style.parentSku)}<button class="table-link mono" type="button" data-available-parent="${escapeHtml(style.parentSku)}">${escapeHtml(style.parentSku)} <span aria-hidden="true">›</span></button></div></th>
           ${quantities(style.units)}<td class="num">${integer(style.inStock)}</td>
           <td class="num${style.outOfStock ? " available-stock-out" : ""}">${integer(style.outOfStock)}</td>
         </tr>`).join("");
@@ -5088,7 +5254,7 @@
         visible.sort((a, b) => byUnits(a, b) || String(a.sku).localeCompare(String(b.sku)));
         headers = '<th scope="col">SKU</th><th scope="col">款号</th><th scope="col">颜色</th><th scope="col">尺码</th><th scope="col" class="num">可售件数</th><th scope="col">库存状态</th>';
         body = visible.map((row) => `<tr>
-          <th scope="row" class="mono">${escapeHtml(row.sku || "—")}</th><td>${escapeHtml(row.parentSku)}</td>
+          <th scope="row" class="mono"><div class="available-stock-style compact">${thumbTag("available-stock-thumb compact", row.imageUrl, row.parentSku || row.sku)}<span>${escapeHtml(row.sku || "—")}</span></div></th><td>${escapeHtml(row.parentSku)}</td>
           <td>${escapeHtml(row.color || "—")}</td><td>${escapeHtml(row.size || "—")}</td>
           ${quantities(row.units)}<td class="${row.units > 0 ? "available-stock-in" : "available-stock-out"}">${row.units > 0 ? "有货" : "缺货"}</td>
         </tr>`).join("");
@@ -5295,8 +5461,8 @@
       if (!date) return { value: "选择到达日期", caption: "打开日历选择" };
       const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
       return {
-        value: `${date.getMonth() + 1}月${date.getDate()}日 · ${weekdays[date.getDay()]}`,
-        caption: `${date.getFullYear()}年 · 点击修改`,
+        value: transitDateIso(date),
+        caption: `${weekdays[date.getDay()]} · 点击修改`,
       };
     }
 
@@ -5345,7 +5511,7 @@
       const mondayIndex = (firstDay.getDay() + 6) % 7;
       const gridStart = new Date(year, month, 1 - mondayIndex);
       const todayIso = transitDateIso(new Date());
-      title.textContent = `${year}年 ${month + 1}月`;
+      title.textContent = transitDateIso(firstDay).slice(0, 7);
       grid.innerHTML = Array.from({ length: 6 }, (_, week) => `<div class="transit-date-week" role="row">${Array.from({ length: 7 }, (_, weekday) => {
         const index = week * 7 + weekday;
         const date = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + index);
@@ -5611,7 +5777,7 @@
       $("#transitShipmentFilter").placeholder = bySku ? "输入完整 SKU" : "输入款号";
     }
 
-    function openTransitInventoryDetails(parentSku) {
+    async function openTransitInventoryDetails(parentSku) {
       const drawer = $("#transitDrawer");
       state.transitShipmentFilterMode = "parent";
       state.transitShipmentQuery = parentSku || "";
@@ -5619,6 +5785,24 @@
       $("#transitShipmentFilter").value = state.transitShipmentQuery;
       renderTransitFilterMode();
       state.transitBucketFilter = "";
+      if (!state.inventory?.transit) {
+        $("#transitChannelLeadTime").innerHTML = "";
+        $("#transitShipmentBuckets").innerHTML = "";
+        $("#transitShipmentResults").textContent = "";
+        $("#transitShipmentList").innerHTML = `<div class="empty-state"><strong>正在读取路途货件…</strong>正在加载在途货件与渠道时效数据。</div>`;
+        setTransitChannelLeadTimeCollapsed(true);
+        if (drawer && !drawer.open) drawer.showModal();
+        try {
+          await ensureFullInventory();
+        } catch (error) {
+          if (drawer?.open) {
+            $("#transitShipmentList").innerHTML = `<div class="empty-state"><strong>路途货件读取失败</strong>${escapeHtml(error.message || "请稍后重试")}</div>`;
+          }
+          showToast(`路途明细读取失败：${error.message}`);
+          return;
+        }
+        if (drawer && !drawer.open) return;
+      }
       renderTransitInventory(state.inventory?.transit);
       const channels = state.inventory?.transit?.channels || [];
       const hasUnfilledChannel = channels.some((c) => c.leadDays == null);
@@ -6081,11 +6265,14 @@
     }
 
     function inventoryWfsHealthBadges(aged180PlusUnits, surplusUnits, reservedUnits) {
-      const parts = [];
-      if (number(aged180PlusUnits) > 0) parts.push(`<span class="sub-id wfs-warn">超龄 ${integer(aged180PlusUnits)} 件</span>`);
-      if (number(surplusUnits) > 0) parts.push(`<span class="sub-id wfs-warn">官方冗余 ${integer(surplusUnits)} 件</span>`);
-      if (number(reservedUnits) > 0) parts.push(`<span class="sub-id wfs-lock">锁仓 ${integer(reservedUnits)} 件</span>`);
-      return parts.join("");
+      const chips = [];
+      const aged = number(aged180PlusUnits);
+      const surplus = number(surplusUnits);
+      const locked = number(reservedUnits);
+      if (aged > 0) chips.push(`<span class="wfs-health-chip aged" title="WFS 超龄库存（入库超过 180 天）：${integer(aged)} 件">超龄 ${integer(aged)}</span>`);
+      if (surplus > 0) chips.push(`<span class="wfs-health-chip surplus" title="WFS 官方判定冗余库存：${integer(surplus)} 件">冗余 ${integer(surplus)}</span>`);
+      if (locked > 0) chips.push(`<span class="wfs-health-chip locked" title="WFS 锁仓/预留库存：${integer(locked)} 件">锁仓 ${integer(locked)}</span>`);
+      return chips.length ? `<span class="wfs-health-badges">${chips.join("")}</span>` : "";
     }
 
     function renderInventoryByStyle(rows) {
@@ -6349,8 +6536,9 @@
       const inventory = state.inventoryWindow;
       if (!inventory) return;
       let styles = inventory.styles || [];
+      let summaryRows = null;
       let page = number(inventory.page);
-      let size = Math.max(1, number(inventory.size) || state.inventoryPageSize || 12);
+      let size = Math.max(1, number(inventory.size) || state.inventoryPageSize || 50);
       let total = number(inventory.totalElements);
       let totalPages = Math.max(1, number(inventory.totalPages) || 1);
 
@@ -6371,17 +6559,20 @@
         }
         const { key, dir } = state.inventoryByStyleSort;
         const ordered = [...filtered].sort((a, b) => compareInventoryStyles(a, b, key, dir));
-        size = state.inventoryPageSize || 12;
+        size = state.inventoryPageSize || 50;
         total = ordered.length;
         totalPages = Math.max(1, Math.ceil(total / size));
         page = Math.max(0, Math.min(state.inventoryPage || 0, totalPages - 1));
         state.inventoryPage = page;
         styles = ordered.slice(page * size, (page + 1) * size);
+        summaryRows = ordered;
       }
 
       const body = $("#inventoryByStyleBody");
+      const foot = $("#inventoryByStyleFoot");
       if (!styles.length) {
         body.innerHTML = emptyRow(12, "没有匹配的款号", "换个风险类型、清除搜索或等待下一次库存同步后再试。");
+        if (foot) foot.innerHTML = "";
       } else {
         body.innerHTML = styles.map((style) => {
           const risk = inventoryRiskCopy[style.systemRisk] || inventoryRiskCopy.HEALTHY;
@@ -6403,6 +6594,30 @@
             <td class="num fc-suggest-jump" title="累计款号退款率（点击查看该款退款率分析明细）" data-jump-returns="${escapeHtml(style.parentSku)}">${style.cumulativeRefundRate != null ? (style.cumulativeRefundRate * 100).toFixed(1) + "%" : "—"}</td>
           </tr>`;
         }).join("");
+      }
+      const scopeRows = summaryRows || styles;
+      if (foot) {
+        if (!scopeRows.length) {
+          foot.innerHTML = "";
+        } else {
+          const planPending = inventory.planningReady === false;
+          const sumField = (key) => scopeRows.reduce((acc, style) => acc + number(style[key]), 0);
+          const scopeLabel = `${summaryRows ? "合计" : "当前页合计"}（${integer(scopeRows.length)} 款）`;
+          foot.innerHTML = `<tr>
+            <td>${scopeLabel}</td>
+            <td>—</td>
+            <td class="num">${integer(sumField("totalStock"))}</td>
+            <td class="num">${integer(sumField("totalAvailable"))}</td>
+            <td class="num">${integer(sumField("domesticUnits"))}</td>
+            <td class="num">${integer(sumField("totalTransit"))}</td>
+            <td class="num">${integer(sumField("totalRecent"))}</td>
+            <td class="num">—</td>
+            <td class="num">${planPending ? "计算中" : integer(sumField("forecastSuggestedUnits"))}</td>
+            <td class="num">${planPending ? "计算中" : integer(sumField("productionSuggestedUnits"))}</td>
+            <td class="num">${integer(sumField("productionUnits"))}</td>
+            <td class="num">—</td>
+          </tr>`;
+        }
       }
       const start = total ? page * size + 1 : 0;
       const end = Math.min((page + 1) * size, total);
@@ -6876,8 +7091,30 @@
       return `<span class="product-lifecycle-tags">${tags.join("")}</span>`;
     }
 
+    function compareOptionalNumber(a, b, desc) {
+      const aOk = a !== null && a !== undefined && Number.isFinite(Number(a));
+      const bOk = b !== null && b !== undefined && Number.isFinite(Number(b));
+      if (!aOk && !bOk) return 0;
+      if (!aOk) return 1;
+      if (!bOk) return -1;
+      const diff = Number(a) - Number(b);
+      return desc ? -diff : diff;
+    }
+
+    function compareOptionalDate(a, b, desc) {
+      const aStr = a ? String(a).trim() : "";
+      const bStr = b ? String(b).trim() : "";
+      if (!aStr && !bStr) return 0;
+      if (!aStr) return 1;
+      if (!bStr) return -1;
+      const cmp = aStr.localeCompare(bStr);
+      return desc ? -cmp : cmp;
+    }
+
     function filteredProducts() {
       const query = state.productSearch;
+      const [sortKey = "sku", sortDir = "asc"] = String(state.productSort || "sku-asc").split("-");
+      const desc = sortDir === "desc";
       return (state.products?.products || []).filter((product) => {
         if (!fuzzySearchMatches(
           query,
@@ -6897,7 +7134,18 @@
         if (state.productStrikethroughFilter === "has" && !hasStrikethroughPrice) return false;
         if (state.productStrikethroughFilter === "none" && hasStrikethroughPrice) return false;
         return true;
-      }).sort((a, b) => compareStyleNo(a.parentSku, b.parentSku));
+      }).sort((a, b) => {
+        let cmp = 0;
+        if (sortKey === "margin") cmp = compareOptionalNumber(a.margin, b.margin, desc);
+        else if (sortKey === "profit") cmp = compareOptionalNumber(a.profit, b.profit, desc);
+        else if (sortKey === "price") cmp = compareOptionalNumber(a.price, b.price, desc);
+        else if (sortKey === "deliveryFee") cmp = compareOptionalNumber(a.actualDeliveryFee, b.actualDeliveryFee, desc);
+        else if (sortKey === "refund") cmp = compareOptionalNumber(a.historicalRefundRate, b.historicalRefundRate, desc);
+        else if (sortKey === "variants") cmp = compareOptionalNumber(a.variantCount, b.variantCount, desc);
+        else if (sortKey === "launch") cmp = compareOptionalDate(a.launchDate, b.launchDate, desc);
+        else if (sortKey === "sku") cmp = desc ? -compareStyleNo(a.parentSku, b.parentSku) : compareStyleNo(a.parentSku, b.parentSku);
+        return cmp !== 0 ? cmp : compareStyleNo(a.parentSku, b.parentSku);
+      });
     }
 
     function renderProductCatalog() {
@@ -6910,7 +7158,7 @@
       const body = $("#productCatalogBody");
       body.classList.toggle("list-view", state.productViewMode === "list");
       body.innerHTML = pageRows.length
-        ? (state.productViewMode === "list" ? pageRows.map(productListRow).join("") : pageRows.map(productCard).join(""))
+        ? (state.productViewMode === "list" ? renderProductListTable(pageRows) : pageRows.map(productCard).join(""))
         : emptyGrid("没有匹配的产品组", "请清除搜索条件后重试。");
       $("#productTableCount").textContent = `${filtered.length.toLocaleString("zh-CN")} 条结果，当前显示 ${pageRows.length} 条`;
       $("#productPageText").textContent = `${state.productPage + 1} / ${totalPages}`;
@@ -6919,10 +7167,35 @@
       $$("#productTagFilters [data-product-tag-filter]").forEach((button) =>
         button.classList.toggle("active", button.dataset.productTagFilter === state.productTagFilter));
       $("#productStrikethroughFilter").value = state.productStrikethroughFilter;
+      const sortSelect = $("#productSortSelect");
+      if (sortSelect) {
+        const hasOption = [...sortSelect.options].some((opt) => opt.value === state.productSort);
+        if (hasOption) sortSelect.value = state.productSort;
+      }
+      $$("[data-product-list-sort]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const key = button.dataset.productListSort;
+          const [curKey, curDir] = String(state.productSort || "sku-asc").split("-");
+          const defaultDir = key === "sku" ? "asc" : "desc";
+          const nextDir = curKey === key ? (curDir === "asc" ? "desc" : "asc") : defaultDir;
+          state.productSort = `${key}-${nextDir}`;
+          state.productPage = 0;
+          renderProductCatalog();
+        });
+      });
       $$("[data-product-parent]").forEach((button) => button.addEventListener("click", () => openProductDashboard(button.dataset.productParent, { trigger: button })));
       $$("[data-operation-parent]").forEach((button) => button.addEventListener("click", () => prepareOperation("PARENT_SKU", button.dataset.operationParent)));
+      const bindInlineBoxTrigger = (box, startEdit) => {
+        box.addEventListener("dblclick", startEdit);
+        box.addEventListener("keydown", (e) => {
+          if (e.target === box && (e.key === "Enter" || e.key === "F2") && !box.querySelector("input")) {
+            e.preventDefault();
+            startEdit();
+          }
+        });
+      };
       $$("[data-product-parent-cutting]").forEach((box) => {
-        box.addEventListener("dblclick", () => {
+        bindInlineBoxTrigger(box, () => {
           if (box.querySelector("input")) return;
           const parentSku = box.dataset.productParentCutting;
           const current = box.textContent.trim();
@@ -6969,58 +7242,8 @@
           });
         });
       });
-      $$("[data-product-parent-deliveryfee]").forEach((box) => {
-        box.addEventListener("dblclick", () => {
-          if (box.querySelector("input")) return;
-          const parentSku = box.dataset.productParentDeliveryfee;
-          const current = box.textContent.trim();
-          const seed = current === "—" ? "" : current.replace(/[^0-9.]/g, "");
-          box.innerHTML = `<input class="variant-cutting-yield product-delivery-input" type="number" min="0" step="0.01" inputmode="decimal" value="${seed}" aria-label="手工配送费">`;
-          const input = box.querySelector("input");
-          requestAnimationFrame(() => { input.focus(); input.select(); });
-          const restore = (text) => { box.textContent = text; };
-          const commit = async () => {
-            input.removeEventListener("blur", commit);
-            const raw = input.value.trim();
-            const value = raw === "" ? null : Number(raw);
-            if (value !== null && (!Number.isFinite(value) || value < 0)) {
-              showToast("配送费必须是非负数值；留空表示回落系统反算");
-              restore(current);
-              return;
-            }
-            restore(value == null ? "—" : money(value, 2));
-            try {
-              const res = await fetch("/api/products/profit-assumption", {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ parentSku, deliveryFee: value })
-              });
-              if (!res.ok) throw new Error("HTTP " + res.status);
-              const product = (state.products.products || []).find((item) => item.parentSku === parentSku);
-              if (product) product.deliveryFee = value;
-              syncProductCache();
-              if (state.productDashboardSku === parentSku) {
-                await openProductDashboard(parentSku, { refresh: true, pushHistory: false });
-              }
-              showToast(value == null ? "已清除手工配送费，回落系统反算" : "手工配送费已保存");
-            } catch (error) {
-              restore(current);
-              showToast("保存失败：" + error.message);
-            }
-          };
-          const cancel = () => {
-            input.removeEventListener("blur", commit);
-            restore(current);
-          };
-          input.addEventListener("blur", commit);
-          input.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") { e.preventDefault(); input.blur(); }
-            else if (e.key === "Escape") { e.preventDefault(); cancel(); }
-          });
-        });
-      });
       $$("[data-product-parent-refundrate]").forEach((box) => {
-        box.addEventListener("dblclick", () => {
+        bindInlineBoxTrigger(box, () => {
           if (box.querySelector("input")) return;
           const parentSku = box.dataset.productParentRefundrate;
           const current = box.textContent.trim();
@@ -7108,68 +7331,192 @@
     }
 
     function productCard(product) {
-      const image = product.imageUrl
-        ? thumbTag("product-thumb", product.imageUrl, product.parentSku, product.title || product.parentSku)
-        : `<span class="product-thumb" aria-hidden="true"></span>`;
+      const image = thumbTag("product-thumb", product.imageUrl, product.parentSku, product.parentSku);
       const cutting = `<span class="cutting-yield-box" tabindex="0" title="双击编辑：每个布色一床的总做货量；0 表示淘汰款" data-product-parent-cutting="${escapeHtml(product.parentSku)}">${product.cuttingYield != null ? product.cuttingYield : "—"}</span>`;
+      const updatedDate = product.updatedAt ? new Date(product.updatedAt).toLocaleDateString("zh-CN") : "未知";
       return `<article class="product-card">
-        <div class="product-card-head">
+        <header class="product-card-head">
           ${image}
           <div class="product-card-id">
-            <button class="product-parent-sku product-parent-link" type="button" data-product-parent="${escapeHtml(product.parentSku)}" aria-label="打开 ${escapeHtml(product.parentSku)} 款号数据仪表盘"><span class="product-group-label">主体父款</span>${escapeHtml(product.parentSku)}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
-            ${productLifecycleTags(product)}
+            <div class="product-card-top">
+              <button class="product-parent-sku product-parent-link" type="button" data-product-parent="${escapeHtml(product.parentSku)}" aria-label="打开 ${escapeHtml(product.parentSku)} 款号数据仪表盘"><span class="product-group-label">父款</span><span>${escapeHtml(product.parentSku)}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+              ${productLifecycleTags(product)}
+            </div>
+            <div class="product-card-specs">
+              <span><b>${integer(product.variantCount)}</b> 变体</span>
+              <span><b>${integer(product.colorCount)}</b> 色</span>
+              <span><b>${integer(product.sizeCount)}</b> 码</span>
+            </div>
+          </div>
+        </header>
+        <div class="product-card-spotlight">
+          <div class="pc-spot-item">
+            <span class="pc-spot-label">售价 / 划线价</span>
+            <div class="pc-spot-price-row">
+              <strong class="pc-spot-value">${product.price != null ? money(product.price, 2) : "—"}</strong>
+              ${product.strikethroughPrice != null ? `<span class="pc-spot-sub">${strikethroughPriceText(product.strikethroughPrice)}</span>` : ""}
+            </div>
+          </div>
+          <div class="pc-spot-item">
+            <span class="pc-spot-label">实际配送费</span>
+            <div class="pc-spot-value"><span class="delivery-fee-box" title="仅显示 WFS Settlement 实扣；未匹配保持空白">${product.actualDeliveryFee != null ? money(product.actualDeliveryFee, 2) : '<span class="delivery-missing">未匹配</span>'}</span></div>
+          </div>
+          <div class="pc-spot-item pc-spot-profit">
+            <span class="pc-spot-label">测试毛利</span>
+            <div class="pc-spot-value">${profitText(product.profit, product.margin)}</div>
           </div>
         </div>
         <dl class="product-card-metrics">
-          <div class="pc-metric"><dt>变体 SKU</dt><dd>${integer(product.variantCount)}</dd></div>
-          <div class="pc-metric"><dt>颜色组</dt><dd>${integer(product.colorCount)}</dd></div>
-          <div class="pc-metric"><dt>尺码</dt><dd>${integer(product.sizeCount)}</dd></div>
-          <div class="pc-metric"><dt>售价</dt><dd>${product.price != null ? money(product.price, 2) : "—"}</dd></div>
-          <div class="pc-metric"><dt>划线价</dt><dd>${strikethroughPriceText(product.strikethroughPrice)}</dd></div>
-          <div class="pc-metric"><dt>预估配送费</dt><dd><span class="delivery-fee-box" tabindex="0" title="双击编辑：手工配送费（覆盖系统反算，整款级）" data-product-parent-deliveryfee="${escapeHtml(product.parentSku)}">${product.deliveryFee != null ? money(product.deliveryFee, 2) : "—"}</span></dd></div>
           <div class="pc-metric"><dt>预估退款率</dt><dd>${refundRateCell(product, "manual")}</dd></div>
           <div class="pc-metric"><dt>累计退款率</dt><dd>${refundRateCell(product, "cumulative")}</dd></div>
-          <div class="pc-metric"><dt>测试毛利</dt><dd>${profitText(product.profit, product.margin)}</dd></div>
-          <div class="pc-metric"><dt>裁床数/布色</dt><dd>${cutting}</dd></div>
+          <div class="pc-metric"><dt>裁床数 / 布色</dt><dd>${cutting}</dd></div>
           <div class="pc-metric"><dt>开售时间</dt><dd>${product.launchDate ? escapeHtml(product.launchDate) : "—"}</dd></div>
-          <div class="pc-metric pc-metric-wide"><dt>更新时间</dt><dd>${product.updatedAt ? new Date(product.updatedAt).toLocaleDateString("zh-CN") : "未知"}</dd></div>
         </dl>
-        <div class="product-card-actions">
-          <button class="table-link" type="button" data-product-parent="${escapeHtml(product.parentSku)}">打开仪表盘</button>
-          <button class="table-link" type="button" data-operation-parent="${escapeHtml(product.parentSku)}">记操作</button>
-        </div>
+        <footer class="product-card-actions">
+          <span class="product-card-updated">更新于 ${updatedDate}</span>
+          <div class="product-card-btn-group">
+            <button class="table-link product-action-secondary" type="button" data-operation-parent="${escapeHtml(product.parentSku)}">记操作</button>
+            <button class="table-link product-action-primary" type="button" data-product-parent="${escapeHtml(product.parentSku)}">打开仪表盘</button>
+          </div>
+        </footer>
       </article>`;
     }
 
+    function productListSortTh(key, label, numeric = false) {
+      const [curKey, curDir] = String(state.productSort || "sku-asc").split("-");
+      const active = curKey === key;
+      const ariaSort = active ? (curDir === "asc" ? "ascending" : "descending") : "none";
+      const indicator = active ? (curDir === "asc" ? "▲" : "▼") : "";
+      return `<th scope="col"${numeric ? ' class="num"' : ""} aria-sort="${ariaSort}"><button type="button" class="product-sort-btn${active ? " is-active" : ""}" data-product-list-sort="${key}"><span>${label}</span><span class="sort-ind" aria-hidden="true">${indicator}</span></button></th>`;
+    }
+
+    function renderProductListTable(pageRows) {
+      return `<div class="product-list-table-wrap" tabindex="0" role="region" aria-labelledby="productCatalogTitle">
+        <table class="product-list-table">
+          <thead>
+            <tr>
+              ${productListSortTh("sku", "主体父款")}
+              ${productListSortTh("variants", "规格结构")}
+              ${productListSortTh("price", "售价 / 划线价", true)}
+              ${productListSortTh("deliveryFee", "实际配送费", true)}
+              ${productListSortTh("margin", "测试毛利", true)}
+              <th scope="col" class="num">预估退款率</th>
+              ${productListSortTh("refund", "累计退款率", true)}
+              <th scope="col" class="num">裁床/布色</th>
+              ${productListSortTh("launch", "开售 / 更新")}
+              <th scope="col" class="num">操作</th>
+            </tr>
+          </thead>
+          <tbody>${pageRows.map(productListRow).join("")}</tbody>
+        </table>
+      </div>`;
+    }
+
     function productListRow(product) {
-      const image = product.imageUrl
-        ? thumbTag("product-list-thumb", product.imageUrl, product.parentSku, product.title || product.parentSku)
-        : `<span class="product-list-thumb" aria-hidden="true"></span>`;
+      const image = thumbTag("product-list-thumb", product.imageUrl, product.parentSku, product.parentSku);
       const cutting = `<span class="cutting-yield-box" tabindex="0" title="双击编辑：每个布色一床的总做货量；0 表示淘汰款" data-product-parent-cutting="${escapeHtml(product.parentSku)}">${product.cuttingYield != null ? product.cuttingYield : "—"}</span>`;
-      return `<article class="product-list-row">
-        <div class="product-list-thumb-wrap">${image}</div>
-        <div class="product-list-id">
-          <button class="product-parent-sku product-parent-link" type="button" data-product-parent="${escapeHtml(product.parentSku)}" aria-label="打开 ${escapeHtml(product.parentSku)} 款号数据仪表盘"><span class="product-group-label">主体父款</span>${escapeHtml(product.parentSku)}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
-          ${productLifecycleTags(product)}
-          ${product.title ? `<span class="product-list-title">${escapeHtml(product.title)}</span>` : ""}
-        </div>
-        <dl class="product-list-metrics">
-          <div><dt>变体</dt><dd>${integer(product.variantCount)}</dd></div>
-          <div><dt>颜色</dt><dd>${integer(product.colorCount)}</dd></div>
-          <div><dt>尺码</dt><dd>${integer(product.sizeCount)}</dd></div>
-          <div><dt>售价</dt><dd>${product.price != null ? money(product.price, 2) : "—"}</dd></div>
-          <div><dt>划线价</dt><dd>${strikethroughPriceText(product.strikethroughPrice)}</dd></div>
-          <div><dt>预估配送费</dt><dd><span class="delivery-fee-box" tabindex="0" title="双击编辑：手工配送费（覆盖系统反算，整款级）" data-product-parent-deliveryfee="${escapeHtml(product.parentSku)}">${product.deliveryFee != null ? money(product.deliveryFee, 2) : "—"}</span></dd></div>
-          <div><dt>预估退款率</dt><dd>${refundRateCell(product, "manual")}</dd></div>
-          <div><dt>累计退款率</dt><dd>${refundRateCell(product, "cumulative")}</dd></div>
-          <div><dt>测试毛利</dt><dd>${profitText(product.profit, product.margin)}</dd></div>
-          <div><dt>裁床/布色</dt><dd>${cutting}</dd></div>
-        </dl>
-        <div class="product-list-actions">
-          <button class="table-link" type="button" data-product-parent="${escapeHtml(product.parentSku)}">打开仪表盘</button>
-          <button class="table-link" type="button" data-operation-parent="${escapeHtml(product.parentSku)}">记操作</button>
-        </div>
-      </article>`;
+      const updatedDate = product.updatedAt ? new Date(product.updatedAt).toLocaleDateString("zh-CN") : "未知";
+      return `<tr class="product-list-row">
+        <th scope="row" class="product-list-sticky-col">
+          <div class="product-list-identity">
+            <div class="product-list-thumb-wrap">${image}</div>
+            <div class="product-list-id">
+              <div class="product-list-id-top">
+                <button class="product-parent-sku product-parent-link" type="button" data-product-parent="${escapeHtml(product.parentSku)}" aria-label="打开 ${escapeHtml(product.parentSku)} 款号数据仪表盘"><span>${escapeHtml(product.parentSku)}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+                ${productLifecycleTags(product)}
+              </div>
+            </div>
+          </div>
+        </th>
+        <td>
+          <div class="product-list-specs">
+            <span class="mono"><b>${integer(product.variantCount)}</b> 变体</span>
+            <span class="muted">${integer(product.colorCount)} 色 · ${integer(product.sizeCount)} 码</span>
+          </div>
+        </td>
+        <td class="num">
+          <div class="product-list-price">
+            <strong class="mono">${product.price != null ? money(product.price, 2) : "—"}</strong>
+            ${product.strikethroughPrice != null ? `<span class="product-list-strike">${strikethroughPriceText(product.strikethroughPrice)}</span>` : ""}
+          </div>
+        </td>
+        <td class="num"><span class="delivery-fee-box" title="仅显示 WFS Settlement 实扣；未匹配保持空白">${product.actualDeliveryFee != null ? money(product.actualDeliveryFee, 2) : '<span class="delivery-missing">未匹配</span>'}</span></td>
+        <td class="num">${profitText(product.profit, product.margin)}</td>
+        <td class="num">${refundRateCell(product, "manual")}</td>
+        <td class="num">${refundRateCell(product, "cumulative")}</td>
+        <td class="num">${cutting}</td>
+        <td>
+          <div class="product-list-dates">
+            <span class="mono">${product.launchDate ? escapeHtml(product.launchDate) : "—"}</span>
+            <span class="muted">更新 ${updatedDate}</span>
+          </div>
+        </td>
+        <td class="num">
+          <div class="product-list-actions">
+            <button class="table-link product-action-secondary" type="button" data-operation-parent="${escapeHtml(product.parentSku)}">记操作</button>
+            <button class="table-link product-action-primary" type="button" data-product-parent="${escapeHtml(product.parentSku)}">仪表盘</button>
+          </div>
+        </td>
+      </tr>`;
+    }
+
+    /** 待删除的父款号：确认弹窗打开时记录，取消/关闭即清空。 */
+    let pendingProductDeletion = null;
+
+    function openProductDeleteDialog(parentSku) {
+      if (!parentSku) return;
+      const product = (state.products?.products || []).find((item) => item.parentSku === parentSku);
+      const detail = state.productDetailCache.get(parentSku);
+      const variantCount = product?.variantCount ?? (detail?.variants?.length || null);
+      pendingProductDeletion = parentSku;
+      $("#productDeleteSku").textContent = parentSku;
+      $("#productDeleteNote").textContent = (variantCount
+        ? `该款 ${integer(variantCount)} 个在售变体 SKU 及其历史版本会从产品库移除，`
+        : "该款全部变体 SKU 及其历史版本会从产品库移除，")
+        + "同时清理该款的订单与退货、库存快照与在途/生产/预测、广告明细与汇总。财务利润（含 WFS 结算费用）与利润假设保持不变。";
+      const submit = $("#productDeleteSubmit");
+      submit.disabled = false;
+      submit.textContent = "确认删除";
+      const dialog = $("#productDeleteDialog");
+      if (dialog && typeof dialog.showModal === "function") dialog.showModal();
+    }
+
+    function closeProductDeleteDialog() {
+      pendingProductDeletion = null;
+      const dialog = $("#productDeleteDialog");
+      if (dialog && dialog.open) dialog.close();
+    }
+
+    async function confirmProductDelete(button) {
+      const parentSku = pendingProductDeletion;
+      if (!parentSku || !button) return;
+      const original = button.textContent;
+      const cancel = $("#productDeleteCancel");
+      button.disabled = true;
+      button.textContent = "删除中…";
+      if (cancel) cancel.disabled = true;
+      try {
+        const response = await fetch(`/api/products/parent/${encodeURIComponent(parentSku)}`, { method: "DELETE" });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok || !payload || payload.success === false) {
+          throw new Error((payload && payload.message) || `HTTP ${response.status}`);
+        }
+        const result = payload.data || {};
+        closeProductDeleteDialog();
+        if (state.productDashboardSku === parentSku) closeProductDashboard({ restoreFocus: false });
+        invalidateProductCache();
+        await loadProducts({ force: true });
+        const deletedParts = Object.entries(result.deletedByModule || {})
+          .filter(([, count]) => Number(count) > 0)
+          .map(([name, count]) => `${name} ${integer(count)}`);
+        showToast(`已删除 ${parentSku}${deletedParts.length ? "：" + deletedParts.join("、") : ""}`);
+      } catch (error) {
+        button.disabled = false;
+        button.textContent = original;
+        showToast("删除失败：" + (error.message || "请稍后重试"));
+      } finally {
+        if (cancel) cancel.disabled = false;
+      }
     }
 
     function rawFieldValue(value) {
@@ -7221,7 +7568,14 @@
         .sort((left, right) => Number(right.primaryColor) - Number(left.primaryColor) || left.color.localeCompare(right.color));
     }
 
-    function renderProductColorSelection(product, groups, selectedIndex) {
+    function variantSortTh(key, label, sortState, numeric = false) {
+      const active = sortState.key === key;
+      const ariaSort = active ? (sortState.dir === "asc" ? "ascending" : "descending") : "none";
+      const ind = active ? (sortState.dir === "asc" ? "▲" : "▼") : "";
+      return `<th scope="col"${numeric ? ' class="num"' : ""} aria-sort="${ariaSort}"><button type="button" class="product-sort-btn${active ? " is-active" : ""}" data-variant-sort="${key}"><span>${label}</span><span class="sort-ind" aria-hidden="true">${ind}</span></button></th>`;
+    }
+
+    function renderProductColorSelection(product, groups, selectedIndex, variantState = { sizeFilter: "", sort: { key: "size", dir: "asc" } }) {
       const performanceBySku = new Map((product.dashboard?.variants || []).map((row) => [row.sku, row]));
       const showAll = (selectedIndex == null || selectedIndex < 0 || !groups[selectedIndex]);
       const activeGroups = showAll ? groups : [groups[selectedIndex]];
@@ -7244,46 +7598,128 @@
       $("#productGallery").innerHTML = images.map((url, index) => `<button class="gallery-button ${index === 0 ? "active" : ""}" type="button" data-gallery-url="${escapeHtml(url)}" aria-label="查看第 ${index + 1} 张图片">${thumbTag("", url, product.parentSku)}</button>`).join("");
       $("#selectedColorTitle").textContent = showAll ? "全部 SKU" : (group.color || "未标注颜色");
       const totalSku = groups.reduce((sum, g) => sum + (g.variants?.length || 0), 0);
-      if (showAll) {
-        $("#selectedColorMeta").textContent = `${integer(totalSku)} 个 SKU · ${integer(images.length)} 张图片 · ${integer(groups.length)} 个颜色组`;
-      } else {
-        $("#selectedColorMeta").textContent = `${integer(group.variantCount || group.variants?.length)} 个 SKU · ${integer(images.length)} 张图片${group.colorCategory ? ` · ${group.colorCategory}` : ""}`;
-      }
+      const allGroupVariants = showAll ? groups.flatMap((g) => g.variants || []) : (group.variants || []);
       const sizes = showAll
         ? [...new Set(groups.flatMap((g) => g.sizes || []).filter(Boolean))]
         : (group.sizes || []);
-      $("#selectedColorSizes").innerHTML = sizes.map((size) => `<span class="apparel-size-chip">${escapeHtml(size)}</span>`).join("") || `<span class="apparel-size-chip">未标注尺码</span>`;
-      const colorCol = showAll ? `<th>颜色</th>` : "";
-      const head = `<thead><tr>${colorCol}<th>尺码</th><th>SKU</th><th>Item ID</th><th>UPC</th><th class="num">售价</th><th class="num">划线价</th><th class="num">30天销量</th><th class="num">销售额</th><th class="num">WFS</th><th class="num">国内仓</th><th class="num">路途</th><th class="num">配送重量(LB)</th><th class="num">预估配送费</th><th class="num">测试毛利/毛利率</th><th>图案 / 材质</th><th>更新时间</th><th>操作</th></tr></thead>`;
-      const rows = activeGroups.flatMap((g) => (g.variants || []).map((variant) => {
-        const colorCell = showAll ? `<td>${escapeHtml(g.color || "未标注颜色")}</td>` : "";
-        const performance = performanceBySku.get(variant.sku) || {};
-        return `<tr>${colorCell}
-          <td><span class="variant-sku">${escapeHtml(variant.size || "未标注")}</span>${variant.primaryVariant ? `<span class="sub-id">主变体</span>` : ""}</td>
-          <td><span class="variant-sku">${escapeHtml(variant.sku || "")}</span></td>
-          <td>${escapeHtml(variant.itemId || "—")}</td>
-          <td>${escapeHtml(variant.upc || "—")}</td>
-          <td class="num">${variant.price != null ? money(variant.price, 2) : "—"}</td>
-          <td class="num">${strikethroughPriceText(variant.strikethroughPrice, variant.price)}</td>
-          <td class="num product-dashboard-sales-cell">${integer(performance.salesUnits)}</td>
-          <td class="num">${money(performance.revenue, 2)}</td>
-          <td class="num product-dashboard-stock-cell">${integer(performance.wfsAvailable)}</td>
-          <td class="num">${integer(performance.domesticAvailable)}</td>
-          <td class="num">${integer(performance.transitUnits)}</td>
-          <td class="num">${variant.shippingWeightLb != null ? Number(variant.shippingWeightLb).toFixed(2) : "—"}${variant.shippingWeightUnit ? " " + escapeHtml(variant.shippingWeightUnit) : ""}</td>
-          <td class="num">${variant.deliveryFee != null ? money(variant.deliveryFee, 2) : "—"}</td>
+      const sizeFilter = variantState.sizeFilter && sizes.includes(variantState.sizeFilter) ? variantState.sizeFilter : "";
+      variantState.sizeFilter = sizeFilter;
+      const visibleVariants = allGroupVariants.filter((variant) => !sizeFilter || String(variant.size || "") === sizeFilter);
+      const missingDelivery = visibleVariants.filter((variant) => variant.deliveryFee == null).length;
+      const missingText = missingDelivery ? ` · ${missingDelivery} 个 SKU 未匹配配送费` : "";
+      const filterText = sizeFilter ? ` · 已筛选尺码 ${sizeFilter}（${integer(visibleVariants.length)} 条）` : "";
+      if (showAll) {
+        $("#selectedColorMeta").textContent = `${integer(totalSku)} 个 SKU · ${integer(images.length)} 张图片 · ${integer(groups.length)} 个颜色组${missingText}${filterText}`;
+      } else {
+        $("#selectedColorMeta").textContent = `${integer(group.variantCount || group.variants?.length)} 个 SKU · ${integer(images.length)} 张图片${group.colorCategory ? ` · ${group.colorCategory}` : ""}${missingText}${filterText}`;
+      }
+      $("#selectedColorSizes").innerHTML = sizes.length
+        ? `<button type="button" class="apparel-size-chip is-filter${!sizeFilter ? " is-active" : ""}" data-variant-size-filter="" aria-pressed="${!sizeFilter}">全部尺码</button>`
+          + sizes.map((size) => {
+            const active = sizeFilter === size;
+            return `<button type="button" class="apparel-size-chip is-filter${active ? " is-active" : ""}" data-variant-size-filter="${escapeHtml(size)}" aria-pressed="${active}">${escapeHtml(size)}</button>`;
+          }).join("")
+        : `<span class="apparel-size-chip">未标注尺码</span>`;
+
+      const sortState = variantState.sort || { key: "size", dir: "asc" };
+      const desc = sortState.dir === "desc";
+      const flatEntries = activeGroups.flatMap((g) =>
+        (g.variants || [])
+          .filter((variant) => !sizeFilter || String(variant.size || "") === sizeFilter)
+          .map((variant, idx) => ({ color: g.color || "未标注颜色", variant, perf: performanceBySku.get(variant.sku) || {}, idx }))
+      );
+      if (sortState.key !== "size" || desc) {
+        flatEntries.sort((a, b) => {
+          let cmp = 0;
+          if (sortState.key === "price") cmp = compareOptionalNumber(a.variant.price, b.variant.price, desc);
+          else if (sortState.key === "salesUnits") cmp = compareOptionalNumber(a.perf.salesUnits, b.perf.salesUnits, desc);
+          else if (sortState.key === "revenue") cmp = compareOptionalNumber(a.perf.revenue, b.perf.revenue, desc);
+          else if (sortState.key === "wfsAvailable") cmp = compareOptionalNumber(a.perf.wfsAvailable, b.perf.wfsAvailable, desc);
+          else if (sortState.key === "domesticAvailable") cmp = compareOptionalNumber(a.perf.domesticAvailable, b.perf.domesticAvailable, desc);
+          else if (sortState.key === "transitUnits") cmp = compareOptionalNumber(a.perf.transitUnits, b.perf.transitUnits, desc);
+          else if (sortState.key === "deliveryFee") cmp = compareOptionalNumber(a.variant.deliveryFee, b.variant.deliveryFee, desc);
+          else if (sortState.key === "margin") cmp = compareOptionalNumber(a.variant.margin, b.variant.margin, desc);
+          else if (sortState.key === "size") cmp = desc ? b.idx - a.idx : a.idx - b.idx;
+          return cmp !== 0 ? cmp : a.idx - b.idx;
+        });
+      }
+
+      const head = `<thead><tr>
+        <th scope="col" class="variant-sticky-col">${variantSortTh("size", "SKU / 尺码", sortState).replace(/^<th[^>]*>|<\/th>$/g, "")}</th>
+        ${showAll ? `<th scope="col">颜色</th>` : ""}
+        ${variantSortTh("price", "售价 / 划线价", sortState, true)}
+        ${variantSortTh("salesUnits", "30天销量", sortState, true)}
+        ${variantSortTh("revenue", "销售额", sortState, true)}
+        ${variantSortTh("wfsAvailable", "WFS", sortState, true)}
+        ${variantSortTh("domesticAvailable", "国内仓", sortState, true)}
+        ${variantSortTh("transitUnits", "路途", sortState, true)}
+        <th scope="col" class="num">配送重量</th>
+        ${variantSortTh("deliveryFee", "实际配送费", sortState, true)}
+        ${variantSortTh("margin", "测试毛利/毛利率", sortState, true)}
+        <th scope="col">图案 / 材质</th>
+        <th scope="col">更新时间</th>
+        <th scope="col" class="num">操作</th>
+      </tr></thead>`;
+      const rows = flatEntries.map(({ color, variant, perf }) => {
+        const colorCell = showAll ? `<td>${escapeHtml(color)}</td>` : "";
+        const idsLine = [variant.itemId ? `ID ${variant.itemId}` : "", variant.upc ? `UPC ${variant.upc}` : ""].filter(Boolean).join(" · ") || "—";
+        const weightText = variant.shippingWeightLb != null
+          ? `${Number(variant.shippingWeightLb).toFixed(2)}${variant.shippingWeightUnit ? " " + escapeHtml(variant.shippingWeightUnit) : ""}`
+          : "—";
+        return `<tr>
+          <th scope="row" class="variant-sticky-col">
+            <div class="variant-identity-cell">
+              <div class="variant-identity-top">
+                <span class="variant-size-pill">${escapeHtml(variant.size || "未标注")}</span>
+                <span class="variant-sku">${escapeHtml(variant.sku || "")}</span>
+                ${variant.primaryVariant ? `<span class="variant-primary-pill">主</span>` : ""}
+              </div>
+              <span class="variant-identity-ids">${escapeHtml(idsLine)}</span>
+            </div>
+          </th>
+          ${colorCell}
+          <td class="num">
+            <div class="variant-price-stack">
+              <strong class="mono">${variant.price != null ? money(variant.price, 2) : "—"}</strong>
+              ${variant.strikethroughPrice != null ? `<span class="variant-strike-sub">${strikethroughPriceText(variant.strikethroughPrice)}</span>` : ""}
+            </div>
+          </td>
+          <td class="num product-dashboard-sales-cell">${integer(perf.salesUnits)}</td>
+          <td class="num">${money(perf.revenue, 2)}</td>
+          <td class="num product-dashboard-stock-cell">${integer(perf.wfsAvailable)}</td>
+          <td class="num">${integer(perf.domesticAvailable)}</td>
+          <td class="num">${integer(perf.transitUnits)}</td>
+          <td class="num">${weightText}</td>
+          <td class="num">${variant.deliveryFee != null ? money(variant.deliveryFee, 2) : `<span class="delivery-missing">未匹配</span>`}</td>
           <td class="num">${profitText(variant.profit, variant.margin)}</td>
           <td>${escapeHtml([variant.pattern, variant.material].filter(Boolean).join(" · ") || "—")}</td>
           <td>${variant.updatedAt ? new Date(variant.updatedAt).toLocaleDateString("zh-CN") : "—"}</td>
-          <td><button class="table-link" type="button" data-operation-sku="${escapeHtml(variant.sku || "")}">记操作</button></td>
+          <td class="num"><button class="table-link" type="button" data-operation-sku="${escapeHtml(variant.sku || "")}">记操作</button></td>
         </tr>`;
-      })).join("") || emptyRow(showAll ? 18 : 17, showAll ? "这款还没有 SKU" : "当前颜色没有 SKU", "请核对上传表的颜色与尺码字段。");
+      }).join("") || emptyRow(showAll ? 14 : 13, showAll ? "没有匹配的 SKU" : "当前颜色或尺码没有 SKU", "可点击「全部尺码」或「全部颜色」查看完整明细。");
       const tableWrap = $("#selectedColorTable");
       if (tableWrap) tableWrap.innerHTML = `<table class="variant-table">${head}<tbody>${rows}</tbody></table>`;
       $$("#productColorGroups [data-color-index]").forEach((button) => {
-        const active = !showAll && Number(button.dataset.colorIndex) === selectedIndex;
+        const idx = Number(button.dataset.colorIndex);
+        const active = showAll ? idx < 0 : idx === selectedIndex;
         button.classList.toggle("active", active);
         button.setAttribute("aria-pressed", String(active));
+      });
+      $$("#selectedColorSizes [data-variant-size-filter]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const next = button.dataset.variantSizeFilter || "";
+          variantState.sizeFilter = variantState.sizeFilter === next ? "" : next;
+          renderProductColorSelection(product, groups, selectedIndex, variantState);
+        });
+      });
+      $$("#selectedColorTable [data-variant-sort]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const key = button.dataset.variantSort;
+          const defaultDir = key === "size" ? "asc" : "desc";
+          const nextDir = sortState.key === key ? (sortState.dir === "asc" ? "desc" : "asc") : defaultDir;
+          variantState.sort = { key, dir: nextDir };
+          renderProductColorSelection(product, groups, selectedIndex, variantState);
+        });
       });
       $$("#productGallery [data-gallery-url]").forEach((button) => button.addEventListener("click", () => {
         if (hero) {
@@ -7382,14 +7818,43 @@
       // 变体明细的权威副本现在只在颜色组里（顶层 variants 已不再下发，避免同一份数据传两遍）。
       const detailVariants = product.variants || (product.colorGroups || []).flatMap((group) => group.variants || []);
       const profitSummary = detailVariants.find((variant) => variant.profit != null) || null;
-      const colorButtons = groups.map((group, index) => {
+      const perfBySku = new Map((dashboard.variants || []).map((row) => [row.sku, row]));
+      let totalGroupSales = 0;
+      let totalGroupWfs = 0;
+      const colorCards = groups.map((group, index) => {
         const image = group.swatchImageUrl || group.mainImageUrl || group.images?.[0];
+        let salesSum = 0;
+        let wfsSum = 0;
+        (group.variants || []).forEach((v) => {
+          const perf = perfBySku.get(v.sku);
+          if (perf) {
+            salesSum += number(perf.salesUnits);
+            wfsSum += number(perf.wfsAvailable);
+          }
+        });
+        totalGroupSales += salesSum;
+        totalGroupWfs += wfsSum;
         return `<button class="color-group-button ${index === initialIndex ? "active" : ""}" type="button" data-color-index="${index}" aria-pressed="${index === initialIndex}" aria-label="查看 ${escapeHtml(group.color || "未标注颜色")} 颜色组">
           ${image ? thumbTag("color-group-thumb", image, product.parentSku) : `<span class="color-group-thumb" aria-hidden="true"></span>`}
-          <span class="color-group-copy"><strong>${escapeHtml(group.color || "未标注颜色")}</strong><small>${integer(group.variantCount || group.variants?.length)} 个 SKU · ${integer(group.images?.length)} 张图</small></span>
+          <span class="color-group-copy">
+            <strong>${escapeHtml(group.color || "未标注颜色")}</strong>
+            <small>${integer(group.variantCount || group.variants?.length)} 个 SKU · ${integer(group.images?.length)} 张图</small>
+            <span class="color-group-stats">30天销 <b>${integer(salesSum)}</b> · WFS <b>${integer(wfsSum)}</b></span>
+          </span>
           ${group.primaryColor ? `<span class="primary-color-marker">主体色</span>` : ""}
         </button>`;
-      }).join("");
+      });
+      const allColorsCard = groups.length > 1
+        ? `<button class="color-group-button color-group-all" type="button" data-color-index="-1" aria-pressed="false" aria-label="查看全部颜色 SKU">
+            <span class="color-group-all-badge" aria-hidden="true">${integer(groups.length)}色</span>
+            <span class="color-group-copy">
+              <strong>全部颜色</strong>
+              <small>${integer(product.variantCount)} 个 SKU · 汇总视图</small>
+              <span class="color-group-stats">30天销 <b>${integer(totalGroupSales)}</b> · WFS <b>${integer(totalGroupWfs)}</b></span>
+            </span>
+          </button>`
+        : "";
+      const colorButtons = allColorsCard + colorCards.join("");
       $("#productDashboardTitle").textContent = product.title || product.parentSku;
       $("#productDashboardSku").textContent = product.parentSku;
       $("#productDashboardMeta").textContent = `${groups.length} 个颜色组 · ${product.variantCount} 个 SKU · 数据窗口 ${product.dashboard?.startDate || "—"} 至 ${product.dashboard?.endDate || "—"}`;
@@ -7480,7 +7945,7 @@
             <input id="profitSalesQty" type="hidden" value="1">
             <div class="field"><label for="profitAdCost">总广告费(原币)</label><div class="input-wrap"><input id="profitAdCost" type="number" min="0" step="0.01" value="${assumption.adCost ?? 1}" placeholder="默认 1"><span class="input-suffix">$</span></div></div>
             <div class="field"><label for="profitRefundRate">手工退款率(%)</label><div class="input-wrap"><input id="profitRefundRate" type="number" min="0" max="100" step="0.01" value="${assumption.manualRefundRate != null ? (Number(assumption.manualRefundRate) * 100).toFixed(2) : ""}" placeholder="无累计数据时作为后备"><span class="input-suffix">%</span></div><label class="profit-refund-priority"><input id="profitPreferManualRefundRate" type="checkbox" ${assumption.preferManualRefundRate ? "checked" : ""}><span>优先使用手工退款率</span></label></div>
-            <div class="field"><label for="profitDeliveryFee">手工配送费($)</label><div class="input-wrap"><input id="profitDeliveryFee" type="number" min="0" step="0.01" value="${assumption.deliveryFee != null ? Number(assumption.deliveryFee).toFixed(2) : ""}" placeholder="留空按系统反算"><span class="input-suffix">$</span></div></div>
+            <div class="field"><label for="profitDeliveryFee">手工配送费($，仅记录)</label><div class="input-wrap"><input id="profitDeliveryFee" type="number" min="0" step="0.01" value="${assumption.deliveryFee != null ? Number(assumption.deliveryFee).toFixed(2) : ""}" placeholder="不参与实际配送费与毛利测算"><span class="input-suffix">$</span></div></div>
           </div>
           <p class="form-note profit-refund-note">当前计算退款率：<strong>${product.refundRate != null ? (Number(product.refundRate) * 100).toFixed(2) + "%" : "0.00%"}</strong> · <strong>${refundSourceText(product.refundRateSource)}</strong>。款号累计总退款率：<strong>${product.historicalRefundRate != null ? (Number(product.historicalRefundRate) * 100).toFixed(2) + "%" : "暂无"}</strong>；仅在开启上方选项时，手工填写值优先。</p>
           <div class="profit-form-actions"><span class="profit-save-status" id="profitSaveStatus"></span><button class="primary-button" id="saveProfitAssumption" type="button">保存并重新测算</button></div>
@@ -7488,12 +7953,18 @@
         <section class="product-detail-section"><h3>产品属性</h3><div class="attribute-grid">${attributes || `<div class="empty-state"><strong>暂无属性</strong></div>`}</div></section>
         <section class="product-detail-section"><details class="raw-fields" id="productRawFieldsDetails"><summary>查看上传表原始字段</summary><div class="raw-field-grid" id="productRawFields"><div class="empty-state"><strong>展开后加载</strong>按需读取上传表原始字段。</div></div></details></section>`;
       let currentColorIndex = initialIndex;
+      const variantState = { sizeFilter: "", sort: { key: "size", dir: "asc" } };
       $$("#productColorGroups [data-color-index]").forEach((button) => button.addEventListener("click", () => {
         const index = Number(button.dataset.colorIndex);
-        currentColorIndex = (currentColorIndex === index) ? null : index;
-        renderProductColorSelection(product, groups, currentColorIndex);
+        if (index < 0) {
+          currentColorIndex = -1;
+        } else {
+          currentColorIndex = (currentColorIndex === index) ? -1 : index;
+        }
+        variantState.sizeFilter = "";
+        renderProductColorSelection(product, groups, currentColorIndex, variantState);
       }));
-      renderProductColorSelection(product, groups, currentColorIndex);
+      renderProductColorSelection(product, groups, currentColorIndex, variantState);
       // 上传表原始字段（59+ 键）改为折叠块展开时按需拉取，不再随详情整包下发
       const rawFieldsDetails = $("#productRawFieldsDetails");
       if (rawFieldsDetails) {
@@ -11291,6 +11762,7 @@
       if (form) form.reset();
       $("#operationOccurredAt").value = localDateTimeValue();
       $("#operationTaskStartedAt").value = localDateTimeValue();
+      refreshWorkbenchDateFields(form);
       renderOperationTargetOptions();
       if ($("#operationSkuFilter")) $("#operationSkuFilter").value = "";
       if ($("#operationSkuPaste")) $("#operationSkuPaste").value = "";
@@ -12153,6 +12625,10 @@
         $("#pageMeta").textContent = [workspaceDisplayName, "财务利润口径", "月度账号与款号损益分析"].filter(Boolean).join(" · ");
         return;
       }
+      if (state.view === "wfs-fee-diagnosis") {
+        $("#pageMeta").textContent = [workspaceDisplayName, "WFS 实测尺寸与服饰阶梯诊断", "+0.25 lb 耗材重口径 · 0.75 lb 门槛"].filter(Boolean).join(" · ");
+        return;
+      }
       if (state.view === "dashboard" && dashboardDataLoaded) {
         $("#pageMeta").textContent = `销量截至 ${dashboardLatest("sales") || "暂无"} · 广告截至 ${dashboardLatest("ads") || "暂无"} · 不同来源分别统计`;
         return;
@@ -12215,7 +12691,6 @@
           DATA = await response.json();
           dashboardDataLoaded = true;
           latest = isoDate(analysisLatestIso());
-          $("#sidebarSourceTime").textContent = sourceTimeText();
           return DATA;
         })
         .finally(() => { dashboardDataPromise = null; });
@@ -12257,9 +12732,10 @@
         if (response.status === 401 || response.status === 403) { location.replace("/login.html"); return; }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const version = await response.json();
-        switchedWorkspace = dashboardDataLoaded && DATA.meta?.workspaceId != null && version.workspaceId != null
+        switchedWorkspace = DATA.meta?.workspaceId != null && version.workspaceId != null
           && String(DATA.meta.workspaceId) !== String(version.workspaceId);
         if (switchedWorkspace) {
+          renderTopbarSalesDate(null);
           dashboardDataLoaded = false;
           dashboardMetricSnapshot = null;
           if (typeof window !== "undefined" && window.workbenchReactUI?.updateDashboardMetrics) {
@@ -12281,12 +12757,14 @@
         }
         dashboardVersion = version;
         dashboardVersionKey = key;
+        renderTopbarSalesDate();
         renderDashboardFreshness();
         if (state.view === "dashboard") { renderMetrics(); renderSkuSummary(); updatePageMeta(); }
       } catch (error) {
         if (!dashboardDataLoaded && !switchedWorkspace) {
           try {
             await ensureDashboardData();
+            renderTopbarSalesDate();
             if (state.view === "dashboard") { renderMetrics(); renderSkuSummary(); updatePageMeta(); }
           } catch (loadError) { showToast(loadError.message || "驾驶舱数据加载失败"); }
         }
@@ -12341,26 +12819,47 @@
       });
     }
 
-    let workspaceDisplayName = "";
-
     async function loadWorkspaceIdentity() {
       try {
-        const response = await fetch("/api/workspace/me", { cache: "no-store" });
+        const response = await fetch("/api/workspace/me", { cache: "no-store", credentials: "same-origin" });
         if (response.status === 401) { location.replace("/login.html"); return; }
         if (!response.ok) return;
         const payload = await response.json();
         const account = payload.data || {};
-        workspaceDisplayName = account.storeAbbreviation || account.storeName || "";
-        const name = workspaceDisplayName || "待绑定店铺";
-        if (state.view === "finance") updatePageMeta();
+        const display = account.storeAbbreviation || account.storeName || "";
+        workspaceDisplayName = display;
+        const name = display || "待绑定店铺";
+        // 先写页头，再刷新页面副标题，避免后续步骤异常时页头仍停在占位符。
         const nameElement = document.getElementById("workspaceChipName");
         if (nameElement) nameElement.textContent = name;
         const chip = document.getElementById("workspaceChip");
         if (chip) chip.setAttribute("aria-label", `当前店铺 ${name}，前往店铺管理`);
+        // 页头已写完；副标题刷新要等模块里的 state 初始化完成，短轮询几次即可。
+        let identityMetaAttempts = 0;
+        const refreshPageMeta = () => {
+          identityMetaAttempts += 1;
+          try {
+            if (state.view === "finance") updatePageMeta();
+            return;
+          } catch (metaError) {
+            if (identityMetaAttempts >= 10) {
+              console.warn("workspace identity meta refresh skipped", metaError);
+              return;
+            }
+            setTimeout(refreshPageMeta, 500);
+          }
+        };
+        setTimeout(refreshPageMeta, 500);
       } catch (error) {
-        // 工作区身份只用于页头显示，业务数据读取仍由服务端会话强制约束。
+        console.warn("workspace identity load failed", error);
       }
     }
+
+    // 若首屏调用发生在模块初始化早期（例如 state 尚未就绪），页面加载完成后再补一次。
+    window.addEventListener("load", () => {
+      const chipName = document.getElementById("workspaceChipName");
+      if (chipName && chipName.textContent.trim() === "—") loadWorkspaceIdentity();
+    });
 
     const financeView = createFinanceView({
       notify: (message) => showToast(message),
@@ -12431,7 +12930,7 @@
       getSupplyChainMetrics: () => supplyChainMetricSnapshot,
       getForecastMetrics: () => forecastMetricSnapshot,
       getDataCenterMetrics: () => dataCenterMetricSnapshot,
-      getReturnMetrics: () => null,
+      getReturnMetrics: () => window.returnsView?.getMetrics?.() ?? null,
       getProductCatalog: async () => {
         const data = await ensureProductsData();
         return (data?.products || []).map((product) => ({
@@ -12481,6 +12980,9 @@
       if (state.forecastStyleDialogSku && view !== "demand-forecast") {
         closeForecastStyleDialog({ restoreFocus: false });
       }
+      // A modal <dialog> stays in the top layer even when its parent view is hidden.
+      // Leaving one open would make the whole workbench inert after navigation.
+      $$("dialog[open]").forEach((dialog) => dialog.close());
       state.view = view;
       if (!options.preserveHistory) history.replaceState({ view }, "", `#${view}`);
       $$(".nav-button[data-view]").forEach((button) => {
@@ -12502,7 +13004,7 @@
         refreshDashboard();
       }
       if (view === "sales") {
-        if (!state.sales) loadSales();
+        loadSales();
         // 成交流水面板已隐藏（2026-09-30）：不再自动拉取，避免无谓请求；恢复面板时取消下面这行注释
         // if (!state.orderFlow) loadOrderFlow();
       }
@@ -12537,12 +13039,13 @@
         const frame = $("#workspacePageFrame");
         if (frame && frame.src === "about:blank") frame.src = frame.dataset.src;
       }
-      if (view === "wfs-settlement" || view === "wfs-storage") {
+      if (view === "wfs-settlement" || view === "wfs-storage" || view === "wfs-fee-diagnosis") {
         const tg = document.querySelector('[data-nav-group="wfs"]');
         const sl = document.querySelector('[data-nav-sublist="wfs"]');
         if (tg) tg.setAttribute("aria-expanded", "true");
         if (sl) sl.dataset.collapsed = "false";
-        window.workbenchReactUI?.loadWfsView(view === "wfs-settlement" ? "settlement" : "storage");
+        const kind = view === "wfs-settlement" ? "settlement" : (view === "wfs-storage" ? "storage" : "fee-diagnosis");
+        window.workbenchReactUI?.loadWfsView(kind);
       }
       if (view === "profit-estimate") {
         const tg = document.querySelector('[data-nav-group="tools"]');
@@ -12684,9 +13187,6 @@
       const startInput = $("#customPeriodStart");
       const endInput = $("#customPeriodEnd");
       if (!control || !trigger || !popover || !startInput || !endInput) return;
-      const minDate = DATA.meta.firstDate || analysisLatestIso();
-      startInput.min = endInput.min = minDate;
-      startInput.max = endInput.max = analysisLatestIso();
       trigger.addEventListener("click", () => {
         const willOpen = popover.hidden;
         if (!willOpen) {
@@ -12695,13 +13195,18 @@
         }
         closeImportScopes();
         const range = activePeriodRange();
+        const latestDate = analysisLatestIso();
+        const minDate = DATA.meta.firstDate || latestDate;
+        startInput.min = endInput.min = minDate;
+        startInput.max = endInput.max = latestDate;
         startInput.value = range.startDate < minDate ? minDate : range.startDate;
         endInput.value = range.endDate;
         validateCustomPeriod(false);
         popover.hidden = false;
         trigger.setAttribute("aria-expanded", "true");
+        refreshWorkbenchDateFields(popover);
         requestAnimationFrame(() => {
-          startInput.focus();
+          focusWorkbenchDateField(startInput);
         });
       });
       $("#cancelCustomPeriod").addEventListener("click", () => closeCustomPeriod(true));
@@ -12709,7 +13214,7 @@
         event.preventDefault();
         const range = validateCustomPeriod(true);
         if (range == null) {
-          startInput.focus();
+          focusWorkbenchDateField(startInput);
           return;
         }
         applyCustomPeriod(range.startDate, range.endDate);
@@ -12724,8 +13229,9 @@
         if (!event.target.closest("[data-custom-period-control]")) closeCustomPeriod();
       });
       document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && !popover.hidden) closeCustomPeriod(true);
-      });
+        if (event.key === "Escape" && !popover.hidden
+            && !popover.querySelector('.wb-legacy-date-field[data-picker-open="true"]')) closeCustomPeriod(true);
+      }, true);
       syncPeriodControls();
     }
 
@@ -12744,16 +13250,40 @@
       $$("[data-import-source]").forEach((checkbox) => {
         checkbox.checked = state.importSources.has(checkbox.value);
       });
-      $$("[data-import-count]").forEach((counter) => {
-        counter.textContent = `${selectedCount}/${importSources.length}`;
+      const selectedSource = importSources.find((source) => state.importSources.has(source.key));
+      $$("[data-import-selection]").forEach((selection) => {
+        selection.textContent = selectedSource?.label || "未选择";
       });
       const uploadButton = $("#uploadImportPageButton");
       if (uploadButton) {
         uploadButton.disabled = state.importRunning || selectedCount === 0;
         if (!state.importRunning) {
           uploadButton.textContent = state.importSources.has("PRODUCT")
-            ? "上传并预览产品差异"
-            : "选择文件上传（可多选）";
+            ? "上传并预览产品差异（可多选）"
+            : "选择 XLSX 文件（可多选）";
+        }
+      }
+      const dropzone = $("#dataCenterDropzone");
+      const dropzoneTitle = $("#dataCenterDropzoneTitle");
+      const dropzoneHint = $("#dataCenterDropzoneHint");
+      const dropzoneAction = $("#dataCenterDropzoneAction");
+      if (dropzone) {
+        dropzone.disabled = state.importRunning || selectedCount === 0;
+        dropzone.setAttribute("aria-busy", String(Boolean(state.importRunning)));
+        if (!state.importRunning) {
+          if (selectedSource) {
+            if (dropzoneTitle) dropzoneTitle.textContent = `拖拽 1 个或多个「${selectedSource.label}」XLSX 到此处，或点击选择文件`;
+            if (dropzoneHint) {
+              dropzoneHint.textContent = selectedSource.key === "PRODUCT"
+                ? "支持多选与拖拽批量上传 · 产品资料将合并预览差异后确认写入 · 仅支持 .xlsx 工作簿"
+                : `${selectedSource.hint || "支持多选与拖拽批量上传"} · 仅支持 .xlsx 工作簿`;
+            }
+            if (dropzoneAction) dropzoneAction.textContent = "选择文件（可多选）";
+          } else {
+            if (dropzoneTitle) dropzoneTitle.textContent = "请先在上方选择补录类型，再拖拽或点击选择 XLSX 文件";
+            if (dropzoneHint) dropzoneHint.textContent = "选择补录类型后，支持一次多选或拖拽多个 .xlsx 工作簿";
+            if (dropzoneAction) dropzoneAction.textContent = "请先选类型";
+          }
         }
       }
     }
@@ -12807,7 +13337,12 @@
         if (!event.target.closest("[data-import-control]")) closeImportScopes();
       });
       document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") closeImportScopes();
+        if (event.key !== "Escape") return;
+        const trigger = $('[data-import-control] .import-scope-trigger[aria-expanded="true"]');
+        closeImportScopes();
+        if (trigger?.closest("[data-import-control]")?.contains(event.target)) {
+          trigger.focus({ preventScroll: true });
+        }
       });
       syncImportControls();
     }
@@ -12936,12 +13471,24 @@
       try { await fetch(`/api/imports/products/previews/${encodeURIComponent(preview.token)}`, { method: "DELETE" }); } catch (_) { /* expires automatically */ }
     }
 
-    async function previewProductImport(file) {
+    async function previewProductImport(files) {
+      const fileList = Array.from(files || []);
+      if (!fileList.length) return;
       const button = $("#uploadImportPageButton");
+      const dropzoneTitle = $("#dataCenterDropzoneTitle");
+      const dropzoneAction = $("#dataCenterDropzoneAction");
       const body = new FormData();
-      body.append("file", file, file.name);
+      for (const file of fileList) {
+        body.append("file", file, file.name);
+      }
       state.importRunning = true;
-      if (button) { button.disabled = true; button.textContent = "正在生成产品差异…"; }
+      syncImportControls();
+      const statusText = fileList.length > 1
+        ? `正在合并生成 ${fileList.length} 个文件的产品差异…`
+        : "正在生成产品差异…";
+      if (button) { button.disabled = true; button.textContent = statusText; }
+      if (dropzoneTitle) dropzoneTitle.textContent = statusText;
+      if (dropzoneAction) dropzoneAction.textContent = "解析中…";
       try {
         const response = await fetch("/api/imports/products/preview", { method: "POST", body });
         const payload = await response.json();
@@ -12951,7 +13498,6 @@
         showToast(`产品预览失败：${error.message}`);
       } finally {
         state.importRunning = false;
-        if (button) button.textContent = "选择文件上传（可多选）";
         syncImportControls();
         renderProductImportPreview();
       }
@@ -12985,31 +13531,58 @@
     }
 
     async function uploadWorkspaceImport(files, source) {
-      if (!files || files.length === 0 || !source || state.importRunning) return;
+      const allFiles = Array.from(files || []);
+      if (!allFiles.length || !source || state.importRunning) return;
+      const input = $("#workspaceImportFile");
+      const validFiles = allFiles.filter((file) => {
+        const name = String(file?.name || "");
+        return name.toLowerCase().endsWith(".xlsx") && !name.startsWith("~$");
+      });
+      const ignoredCount = allFiles.length - validFiles.length;
+      if (!validFiles.length) {
+        showToast("仅支持 .xlsx 工作簿，请重新选择或拖拽有效文件。");
+        if (input) input.value = "";
+        return;
+      }
+      if (ignoredCount > 0) {
+        showToast(`已自动跳过 ${ignoredCount} 个非 .xlsx 文件，继续处理其余 ${validFiles.length} 个文件。`);
+      }
+      // 自动识别月度退款文件名（Customer returns-YYYYMM.xlsx），避免页面刷新后仍停在默认「产品资料」导致误走产品预览失败。
+      const allMonthlyReturns = validFiles.every((file) =>
+        /^Customer returns-\d{6}\.xlsx$/i.test(String(file?.name || "").trim()));
+      if (allMonthlyReturns && source !== "RETURN_ORDER") {
+        source = "RETURN_ORDER";
+        state.importSources = new Set(["RETURN_ORDER"]);
+        syncImportControls();
+      }
       if (source === "PRODUCT") {
-        if (files.length !== 1) {
-          showToast("产品资料每次只能上传一个完整清单。");
-          return;
-        }
-        await previewProductImport(files[0]);
-        const productInput = $("#workspaceImportFile");
-        if (productInput) productInput.value = "";
+        await previewProductImport(validFiles);
+        if (input) input.value = "";
         return;
       }
       const buttons = [$("#uploadImportPageButton")].filter(Boolean);
-      const input = $("#workspaceImportFile");
+      const dropzoneTitle = $("#dataCenterDropzoneTitle");
+      const dropzoneAction = $("#dataCenterDropzoneAction");
       const body = new FormData();
-      for (const file of files) {
+      for (const file of validFiles) {
         body.append("source", source);
         body.append("file", file, file.name);
       }
       state.importRunning = true;
-      buttons.forEach((button) => { button.disabled = true; button.textContent = `正在上传 ${files.length} 个文件…`; });
+      syncImportControls();
+      const statusText = `正在上传 ${validFiles.length} 个文件…`;
+      buttons.forEach((button) => { button.disabled = true; button.textContent = statusText; });
+      if (dropzoneTitle) dropzoneTitle.textContent = statusText;
+      if (dropzoneAction) dropzoneAction.textContent = "上传中…";
       try {
         const response = await fetch("/api/imports/upload", { method: "POST", body });
         const payload = await response.json();
         if (!response.ok || !payload.success) throw new Error(payload.message || `HTTP ${response.status}`);
         showToast(payload.data.message);
+        if (source === "RETURN_ORDER" || (payload.data?.files || []).some((item) => item?.returnSummary)) {
+          renderReturnImportSummary(payload.data);
+          invalidateProductCache();
+        }
         await loadBatches();
         await loadDomesticInventorySource();
         await loadWfsShipmentSource();
@@ -13017,11 +13590,181 @@
         showToast(`导入失败：${error.message}`);
       } finally {
         state.importRunning = false;
-        const uploadButton = $("#uploadImportPageButton");
-        if (uploadButton) uploadButton.textContent = "选择文件上传（可多选）";
         syncImportControls();
         if (input) input.value = "";
       }
+    }
+
+    function formatSignedInt(delta, unit = "") {
+      const n = Math.round(Number(delta) || 0);
+      if (n === 0) return `0${unit}`;
+      return `${n > 0 ? "+" : ""}${integer(n)}${unit}`;
+    }
+
+    function formatSignedUsd(delta) {
+      const n = Number(delta) || 0;
+      if (Math.abs(n) < 0.005) return "$0.00";
+      const sign = n > 0 ? "+" : "-";
+      return `${sign}$${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+
+    function renderReturnImportSummary(runResult) {
+      const card = $("#returnImportSummaryCard");
+      const metaEl = $("#returnImportSummaryMeta");
+      const bodyEl = $("#returnImportSummaryBody");
+      if (!card || !bodyEl) return;
+
+      const files = Array.isArray(runResult?.files) ? runResult.files : [];
+      const items = files
+        .filter((f) => f && (f.returnSummary || f.status === "FAILED"))
+        .slice()
+        .sort((a, b) => String(a.returnSummary?.reportMonth || a.path || "").localeCompare(String(b.returnSummary?.reportMonth || b.path || "")));
+
+      if (!items.length) {
+        card.hidden = true;
+        bodyEl.replaceChildren();
+        return;
+      }
+
+      let newCount = 0;
+      let updatedCount = 0;
+      let unchangedCount = 0;
+      let totalQtyDelta = 0;
+      let totalSettledPending = 0;
+      let totalRemainingPending = 0;
+
+      for (const item of items) {
+        const s = item.returnSummary;
+        if (!s) continue;
+        if (s.mode === "NEW") newCount++;
+        else if (s.mode === "UPDATED") updatedCount++;
+        else if (s.mode === "UNCHANGED") unchangedCount++;
+        totalQtyDelta += Number(s.invoicedQtyDelta) || 0;
+        totalSettledPending += Number(s.settledPendingOrders) || 0;
+        totalRemainingPending += Number(s.newPendingZeroRows) || 0;
+      }
+
+      if (metaEl) {
+        const parts = [`本次处理 ${items.length} 个月度退款文件`];
+        if (newCount > 0) parts.push(`新增 ${newCount} 个月`);
+        if (updatedCount > 0) parts.push(`覆盖更新 ${updatedCount} 个月`);
+        if (unchangedCount > 0) parts.push(`无变化跳过 ${unchangedCount} 个月`);
+        parts.push(`实退件数合计 ${formatSignedInt(totalQtyDelta, " 件")}`);
+        if (totalSettledPending > 0) parts.push(`回仓结案 ${integer(totalSettledPending)} 笔原 0 件退货`);
+        if (totalRemainingPending > 0) parts.push(`当前仍有 ${integer(totalRemainingPending)} 条未回仓/0 件行`);
+        metaEl.textContent = parts.join(" · ");
+      }
+
+      const modeBadge = (mode) => {
+        if (mode === "NEW") return '<span class="return-diff-badge is-new">新增月份</span>';
+        if (mode === "UPDATED") return '<span class="return-diff-badge is-updated">覆盖更新</span>';
+        if (mode === "UNCHANGED") return '<span class="return-diff-badge is-unchanged">内容无变化（已跳过）</span>';
+        return '<span class="return-diff-badge is-failed">失败</span>';
+      };
+
+      bodyEl.innerHTML = items.map((item) => {
+        const s = item.returnSummary;
+        const fileName = String(item.path || "").split(/[\\/]/).pop() || "月度退款表";
+        if (!s) {
+          return `
+            <article class="return-diff-month is-failed">
+              <div class="return-diff-month-head">
+                <div class="return-diff-month-title"><strong>${escapeHtml(fileName)}</strong>${modeBadge("FAILED")}</div>
+              </div>
+              <p class="return-diff-empty">${escapeHtml(item.message || "导入失败")}</p>
+            </article>
+          `;
+        }
+
+        const isNew = s.mode === "NEW";
+        const isUnchanged = s.mode === "UNCHANGED";
+        const qtyDeltaCls = s.invoicedQtyDelta > 0 ? "is-up" : s.invoicedQtyDelta < 0 ? "is-down" : "is-flat";
+        const pendingDeltaCls = s.pendingZeroRowsDelta < 0 ? "is-good" : s.pendingZeroRowsDelta > 0 ? "is-warn" : "is-flat";
+        const prevTime = s.previousImportedAt
+          ? `上次导入 ${connectorDateTime(s.previousImportedAt)}`
+          : (isNew ? "首次导入该月数据" : "");
+
+        const qtyDisplay = isNew
+          ? `<strong>${integer(s.newInvoicedQty)} 件</strong>`
+          : `<strong>${integer(s.oldInvoicedQty)} → ${integer(s.newInvoicedQty)} 件</strong><span class="return-diff-delta ${qtyDeltaCls}">${formatSignedInt(s.invoicedQtyDelta, " 件")}</span>`;
+
+        const pendingDisplay = isNew
+          ? `<strong>${integer(s.newPendingZeroRows)} 条</strong>${s.newPendingZeroRows > 0 ? '<span class="return-diff-sub">未回仓/未寄回（不计入退款率）</span>' : '<span class="return-diff-sub">已全部结案</span>'}`
+          : `<strong>${integer(s.oldPendingZeroRows)} → ${integer(s.newPendingZeroRows)} 条</strong><span class="return-diff-delta ${pendingDeltaCls}">${s.newPendingZeroRows === 0 && s.oldPendingZeroRows > 0 ? "已全部结案" : formatSignedInt(s.pendingZeroRowsDelta, " 条")}</span>`;
+
+        const amountDisplay = isNew
+          ? `<strong>$${Number(s.newRefundAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>`
+          : `<strong>$${Number(s.oldRefundAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} → $${Number(s.newRefundAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong><span class="return-diff-delta is-flat">${formatSignedUsd(s.refundAmountDelta)}</span>`;
+
+        const orderSummary = isUnchanged
+          ? `去重有效退货行 ${integer(s.newRowCount)} 笔，与库内生效版本完全一致`
+          : (isNew
+              ? `去重有效退货行 ${integer(s.newRowCount)} 笔 · 涉及 ${integer(s.changedParentCount)} 个款号`
+              : `去重退货行 ${integer(s.oldRowCount)} → ${integer(s.newRowCount)} 笔 · 新增 ${integer(s.addedOrders)} 笔 · 0件转实退 ${integer(s.settledPendingOrders)} 笔 · 移出 ${integer(s.removedOrders)} 笔`);
+
+        const parents = Array.isArray(s.topParentChanges) ? s.topParentChanges : [];
+        const parentsHtml = parents.length
+          ? `
+            <details class="return-diff-parents" ${s.mode === "UPDATED" ? "open" : ""}>
+              <summary>${isNew ? `各款号实退件数 TOP ${parents.length}` : `退款变动款号（共 ${integer(s.changedParentCount)} 个${s.changedParentCount > parents.length ? `，展示变动前 ${parents.length}` : ""}）`}</summary>
+              <div class="return-diff-parent-grid">
+                ${parents.map((p) => {
+                  const pCls = p.deltaQty > 0 ? "is-up" : p.deltaQty < 0 ? "is-down" : "is-flat";
+                  const qtyText = isNew
+                    ? `${integer(p.newQty)} 件`
+                    : `${integer(p.oldQty)} → ${integer(p.newQty)} 件`;
+                  const pendingNote = p.oldPendingRows !== p.newPendingRows
+                    ? `<small>在途 ${integer(p.oldPendingRows)}→${integer(p.newPendingRows)}</small>`
+                    : (p.newPendingRows > 0 ? `<small>在途 ${integer(p.newPendingRows)}</small>` : "");
+                  return `
+                    <div class="return-diff-parent-chip">
+                      <span class="mono return-diff-sku">${escapeHtml(p.parentSku)}</span>
+                      <span class="return-diff-parent-val">${qtyText}</span>
+                      ${!isNew ? `<span class="return-diff-delta ${pCls}">${formatSignedInt(p.deltaQty)}</span>` : ""}
+                      ${pendingNote}
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            </details>
+          `
+          : "";
+
+        return `
+          <article class="return-diff-month">
+            <div class="return-diff-month-head">
+              <div class="return-diff-month-title">
+                <strong class="mono">${escapeHtml(s.reportMonth || fileName)}</strong>
+                ${modeBadge(s.mode)}
+                <span class="return-diff-filename">${escapeHtml(fileName)}</span>
+              </div>
+              <span class="return-diff-prev-time">${escapeHtml(prevTime)}</span>
+            </div>
+            <div class="return-diff-metrics">
+              <div class="return-diff-metric">
+                <span>实退件数</span>
+                <div>${qtyDisplay}</div>
+              </div>
+              <div class="return-diff-metric">
+                <span>未回仓 / 0 件行</span>
+                <div>${pendingDisplay}</div>
+              </div>
+              <div class="return-diff-metric">
+                <span>退款金额 (USD)</span>
+                <div>${amountDisplay}</div>
+              </div>
+              <div class="return-diff-metric">
+                <span>单据变化</span>
+                <div class="return-diff-order-note">${escapeHtml(orderSummary)}</div>
+              </div>
+            </div>
+            ${parentsHtml}
+          </article>
+        `;
+      }).join("");
+
+      card.hidden = false;
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
 
     const dataCenterTabs = new Set(["overview", "sync", "uploads", "history"]);
@@ -13100,7 +13843,13 @@
       if (!cards) return;
       const item = (state.workspaceSyncSettings || []).find((entry) => entry.category === "WFS_SHIPMENTS");
       const source = state.wfsShipmentSource || {};
+      const sourceLoading = !state.wfsShipmentSource && !state.wfsShipmentSourceError;
+      const sourceLabel = sourceLoading ? "读取中…"
+        : !state.wfsShipmentSource && state.wfsShipmentSourceError ? "读取失败" : wfsShipmentSourceLabel(source.activeSource);
       const hasSnapshot = Boolean(source.activeAt);
+      const activeTime = connectorDateTime(source.activeAt);
+      const validTime = connectorDateTime(item?.lastValidDataAt);
+      const showSnapshot = source.activeSource !== "LINGXING_MCP" || !hasSnapshot || activeTime !== validTime;
       const loading = state.wfsShipmentSyncSubmitting;
       const blocked = !item || (item.lastStatus === "UNCONFIGURED") || item.mcpCoolingDown;
       const running = item?.lastStatus === "RUNNING";
@@ -13113,24 +13862,36 @@
         : state.wfsShipmentSourceError ? "当前快照状态读取失败，请刷新计划。"
           : loading || running ? "正在分页读取领星货件。完成校验前不会替换当前数据。"
             : cool ? `预计 ${connectorDateTime(item.mcpLimitedUntil)} 恢复；${hasSnapshot ? "现有快照仍可使用。" : "恢复后可手动重试。"}`
-              : ["FAILED", "DEFERRED", "PARTIAL"].includes(status) ? `${hasSnapshot ? "当前快照仍在使用。" : "尚无可用快照。"}${item.lastMessage || "可在执行记录查看原因。"}`
+              : ["FAILED", "DEFERRED", "PARTIAL"].includes(status) ? `${hasSnapshot ? "当前快照仍在使用。" : "尚无可用快照。"}${item.lastMessage || "可刷新计划或稍后重试。"}`
                 : !item ? "尚未读取同步计划。"
-                  : !hasSnapshot ? "首次同步成功后会显示货件与 SKU 数量。"
-                    : source.activeSource !== "LINGXING_MCP" ? "当前使用已有快照；领星 MCP 同步通过校验后才会切换。"
-                      : source.stale ? "当前快照已超过正常更新周期，可立即同步。"
-                        : "直接读取领星 MCP，不需要在浏览器登录领星。";
+                  : sourceLoading ? "正在读取货件快照。"
+                    : !hasSnapshot ? "首次同步成功后会显示货件与 SKU 数量。"
+                      : source.activeSource !== "LINGXING_MCP" ? "领星 MCP 同步通过校验后会切换到最新数据。"
+                        : source.stale ? "当前快照已超过正常更新周期，可立即同步。"
+                          : "";
       const minute = String(item?.staggerMinute ?? 15).padStart(2, "0");
       const focused = cards.contains(document.activeElement) ? document.activeElement : null;
       const restoreFocus = focused?.matches("[data-workspace-sync]") ? "[data-workspace-sync]"
         : focused?.matches("[data-workspace-sync-now]") ? "[data-workspace-sync-now]" : null;
       cards.innerHTML = `<article class="data-center-sync-plan-card data-center-wfs-mcp-card" id="wfsShipmentMcpCard" tabindex="-1" aria-labelledby="wfsShipmentMcpHeading" data-status="${escapeHtml(status)}" data-enabled="${item?.enabled ?? false}">
-        <div class="data-center-sync-plan-head"><div><span>每 6 小时 · 领星 MCP</span><strong id="wfsShipmentMcpHeading">WFS 货件</strong><small>北京时间 00:${escapeHtml(minute)}、06:${escapeHtml(minute)}、12:${escapeHtml(minute)}、18:${escapeHtml(minute)}</small></div>
-          ${item ? `<button class="data-center-switch ${item.enabled ? "on" : ""}" type="button" data-workspace-sync="WFS_SHIPMENTS" data-enabled="${item.enabled}" aria-label="WFS 货件自动同步" aria-pressed="${item.enabled}"><span aria-hidden="true"></span></button>` : ""}</div>
-        <div class="wfs-mcp-source"><span>当前数据</span><strong>${escapeHtml(wfsShipmentSourceLabel(source.activeSource))}</strong><time>${hasSnapshot ? escapeHtml(connectorDateTime(source.activeAt)) : "尚无有效快照"}</time></div>
-        <div class="data-center-sync-counts"><span>货件<b>${count(source.shipmentCount)}</b></span><span>SKU 明细<b>${count(source.itemCount)}</b></span><span>在途件数<b>${count(source.transitUnits)}</b></span></div>
-        <div class="wfs-mcp-result" role="status" aria-atomic="true"><span class="data-center-sync-state" data-status="${escapeHtml(status)}">${escapeHtml(statusLabel)}</span><span>最近 MCP 成功 ${escapeHtml(connectorDateTime(item?.lastValidDataAt))}</span></div>
-        <p class="wfs-mcp-note">${escapeHtml(note)}</p>
-        <div class="wfs-mcp-actions"><button class="primary-button" type="button" data-workspace-sync-now="WFS_SHIPMENTS" aria-busy="${Boolean(loading || running)}" ${blocked || loading || running || settingsError ? "disabled" : ""}>${launchLabel}</button><button class="secondary-button" type="button" data-data-center-target="history">执行记录</button></div>
+        <div class="data-center-sync-plan-head"><div><h3 id="wfsShipmentMcpHeading">WFS 货件</h3><span>每 6 小时 · 领星 MCP</span><small>北京时间 00:${escapeHtml(minute)}、06:${escapeHtml(minute)}、12:${escapeHtml(minute)}、18:${escapeHtml(minute)}</small></div>
+          ${item ? `<button class="data-center-switch ${item.enabled ? "on" : ""}" type="button" role="switch" data-workspace-sync="WFS_SHIPMENTS" data-enabled="${item.enabled}" aria-label="WFS 货件自动同步" aria-checked="${item.enabled}"><span aria-hidden="true"></span></button>` : ""}</div>
+        <dl class="data-center-sync-counts" aria-label="当前货件快照">
+          <div><dt>货件</dt><dd>${count(source.shipmentCount)}</dd></div>
+          <div><dt>SKU 明细</dt><dd>${count(source.itemCount)}</dd></div>
+          <div><dt>在途件数</dt><dd>${count(source.transitUnits)}</dd></div>
+        </dl>
+        <div class="data-center-sync-meta" role="status" aria-atomic="true">
+          <span class="data-center-sync-state" data-status="${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
+          ${item?.lastValidDataAt ? `<time datetime="${escapeHtml(item.lastValidDataAt)}">${showSnapshot ? "MCP 有效数据" : "有效数据"} ${escapeHtml(validTime)}</time>` : "<span>MCP 有效数据 —</span>"}
+        </div>
+        ${showSnapshot || note ? `<div class="wfs-mcp-details">
+          ${showSnapshot ? `<div class="wfs-mcp-snapshot" aria-busy="${sourceLoading}"><span>当前数据</span><strong>${escapeHtml(sourceLabel)}</strong>
+            ${hasSnapshot ? `<time datetime="${escapeHtml(source.activeAt)}">${escapeHtml(activeTime)}</time>` : ""}
+          </div>` : ""}
+          ${note ? `<p class="wfs-mcp-note">${escapeHtml(note)}</p>` : ""}
+        </div>` : ""}
+        <footer class="data-center-sync-actions"><button class="secondary-button" type="button" data-workspace-sync-now="WFS_SHIPMENTS" aria-busy="${Boolean(loading || running)}" ${blocked || loading || running || settingsError ? "disabled" : ""}>${launchLabel}</button></footer>
       </article>`;
       if (restoreFocus) {
         const button = cards.querySelector(restoreFocus);
@@ -13146,17 +13907,19 @@
       if (runtimeElement) {
         runtimeElement.dataset.tone = runtime.mcpCoolingDown ? "warn" : settings.length ? "ok" : "loading";
         runtimeElement.innerHTML = runtime.mcpCoolingDown
-          ? `<span class="data-center-runtime-dot" aria-hidden="true"></span><div><strong>领星 MCP 正在冷却</strong><small>预计 ${connectorDateTime(runtime.mcpLimitedUntil)} 自动恢复；按钮和定时任务不会绕过冷却重复请求。</small></div>`
-          : `<span class="data-center-runtime-dot" aria-hidden="true"></span><div><strong>MCP 请求通道正常 · 全局串行队列</strong><small>商品、库存、销量、广告和评价共用会话与限速；最近请求 ${connectorDateTime(runtime.mcpLastRequestAt)}</small></div>`;
+          ? `<span class="data-center-runtime-dot" aria-hidden="true"></span><div><strong>领星 MCP 正在冷却</strong><small>预计 ${escapeHtml(connectorDateTime(runtime.mcpLimitedUntil))} 自动恢复。</small></div>`
+          : settings.length
+            ? `<span class="data-center-runtime-dot" aria-hidden="true"></span><div><strong>领星 MCP 通道正常</strong><small>${runtime.mcpLastRequestAt ? `最近请求 ${escapeHtml(connectorDateTime(runtime.mcpLastRequestAt))}` : "各同步项目共用请求队列。"}</small></div>`
+            : `<span class="data-center-runtime-dot" aria-hidden="true"></span><div><strong>等待同步配置</strong><small>领星连接配置完成后可以同步数据。</small></div>`;
       }
       const cards = $("#dataCenterSyncPlanCards");
       const listingRunning = visibleSettings.some((item) => ["PRODUCTS", "INVENTORY"].includes(item.category) && item.lastStatus === "RUNNING");
       if (cards) cards.innerHTML = visibleSettings.map((item) => `<article class="data-center-sync-plan-card" data-status="${escapeHtml(item.lastStatus || "IDLE")}" data-enabled="${item.enabled}">
-        <div class="data-center-sync-plan-head"><div><span>${escapeHtml(workspaceSyncCadence(item))}</span><strong>${escapeHtml(workspaceSyncLabels[item.category] || item.category)}</strong></div><button class="data-center-switch ${item.enabled ? "on" : ""}" type="button" data-workspace-sync="${escapeHtml(item.category)}" data-enabled="${item.enabled}" aria-label="${item.enabled ? "暂停" : "启用"}${escapeHtml(workspaceSyncLabels[item.category] || item.category)}同步" aria-pressed="${item.enabled}"><span aria-hidden="true"></span></button></div>
-        <div class="data-center-sync-counts"><span>读取<b>${item.lastFetchedCount ?? "—"}</b></span><span>写入<b>${item.lastWrittenCount ?? "—"}</b></span><span>校验<b>${escapeHtml(item.integrityStatus || "—")}</b></span></div>
-        ${item.lastMessage ? `<p title="${escapeHtml(item.lastMessage)}">${escapeHtml(item.lastMessage)}</p>` : ""}
-        <footer><span class="data-center-sync-state" data-status="${escapeHtml(item.lastStatus || "IDLE")}">${escapeHtml(workspaceSyncStatus(item.lastStatus))}</span><time>有效数据 ${connectorDateTime(item.lastValidDataAt || item.lastCompletedAt)}</time></footer>
-        <button class="secondary-button" type="button" data-workspace-sync-now="${escapeHtml(item.category)}" ${item.lastStatus === "RUNNING" || item.mcpCoolingDown || (listingRunning && ["PRODUCTS", "INVENTORY"].includes(item.category)) ? "disabled" : ""}>${item.lastStatus === "RUNNING" ? "同步中…" : item.mcpCoolingDown ? "限流冷却中" : listingRunning && ["PRODUCTS", "INVENTORY"].includes(item.category) ? "商品数据同步中…" : "立即同步"}</button>
+        <header class="data-center-sync-plan-head"><div><h3>${escapeHtml(workspaceSyncLabels[item.category] || item.category)}</h3><span>${escapeHtml(workspaceSyncCadence(item))}</span></div><button class="data-center-switch ${item.enabled ? "on" : ""}" type="button" role="switch" data-workspace-sync="${escapeHtml(item.category)}" data-enabled="${item.enabled}" aria-label="${escapeHtml(workspaceSyncLabels[item.category] || item.category)}自动同步" aria-checked="${item.enabled}"><span aria-hidden="true"></span></button></header>
+        <dl class="data-center-sync-counts"><div><dt>读取</dt><dd>${escapeHtml(item.lastFetchedCount ?? "—")}</dd></div><div><dt>写入</dt><dd>${escapeHtml(item.lastWrittenCount ?? "—")}</dd></div><div><dt>校验</dt><dd>${escapeHtml(item.integrityStatus || "—")}</dd></div></dl>
+        <div class="data-center-sync-meta"><span class="data-center-sync-state" data-status="${escapeHtml(item.lastStatus || "IDLE")}">${escapeHtml(workspaceSyncStatus(item.lastStatus))}</span><span>有效数据 ${escapeHtml(connectorDateTime(item.lastValidDataAt || item.lastCompletedAt))}</span></div>
+        ${item.lastMessage ? `<p class="data-center-sync-note">${escapeHtml(item.lastMessage)}</p>` : ""}
+        <footer class="data-center-sync-actions"><button class="secondary-button" type="button" data-workspace-sync-now="${escapeHtml(item.category)}" ${item.lastStatus === "RUNNING" || item.mcpCoolingDown || (listingRunning && ["PRODUCTS", "INVENTORY"].includes(item.category)) ? "disabled" : ""}>${item.lastStatus === "RUNNING" ? "同步中…" : item.mcpCoolingDown ? "限流冷却中" : listingRunning && ["PRODUCTS", "INVENTORY"].includes(item.category) ? "商品数据同步中…" : "立即同步"}</button></footer>
       </article>`).join("") || `<div class="empty-grid-state"><strong>暂无同步配置</strong><span>请先在店铺管理中完成领星连接。</span></div>`;
       renderWfsMcpCard();
       renderDataCenterOverview();
@@ -13174,9 +13937,9 @@
       const visibleRuns = (state.workspaceSyncRuns || []).filter((run) => run.category !== "HISTORY");
       if (runList) runList.innerHTML = visibleRuns.map((run) => `<div class="data-center-workspace-run" data-status="${escapeHtml(run.status || "IDLE")}">
         <span class="data-center-sync-state" data-status="${escapeHtml(run.status || "IDLE")}">${escapeHtml(workspaceSyncStatus(run.status))}</span>
-        <div><strong>${escapeHtml(workspaceSyncLabels[run.category] || run.category)} · ${escapeHtml(({ MANUAL: "手动同步", CRON: "定时同步", STARTUP: "启动补跑", MCP_MIGRATION: "首次接入" })[run.triggerSource] || run.triggerSource || "—")}</strong><small>${escapeHtml(run.message || run.integrityStatus || (run.status === "RUNNING" ? "正在同步" : "执行完成"))}</small></div>
+        <div class="data-center-run-copy"><strong>${escapeHtml(workspaceSyncLabels[run.category] || run.category)} · ${escapeHtml(({ MANUAL: "手动同步", CRON: "定时同步", STARTUP: "启动补跑", MCP_MIGRATION: "首次接入" })[run.triggerSource] || run.triggerSource || "—")}</strong><small>${escapeHtml(run.message || run.integrityStatus || (run.status === "RUNNING" ? "正在同步" : "执行完成"))}</small></div>
         <div class="data-center-workspace-run-metrics"><span>读取 ${run.fetchedCount ?? "—"}${run.category === "WFS_SHIPMENTS" ? " 票" : ""}</span><span>写入 ${run.writtenCount ?? "—"}${run.category === "WFS_SHIPMENTS" ? " 行" : ""}</span><span>${run.durationMs == null ? "进行中" : `${(run.durationMs / 1000).toFixed(1)}s`}</span></div>
-        <time>${connectorDateTime(run.startedAt)}</time>
+        <time datetime="${escapeHtml(run.startedAt || "")}">${escapeHtml(connectorDateTime(run.startedAt))}</time>
       </div>`).join("") || `<div class="empty-grid-state"><strong>暂无领星业务同步记录</strong><span>任务运行后会在这里显示。</span></div>`;
     }
 
@@ -13316,9 +14079,10 @@
       ];
       const grid = $("#dataCenterSourceGrid");
       if (grid) grid.innerHTML = cards.map((card) => `<article class="data-center-source-card" data-tone="${escapeHtml(card.tone)}">
-        <div class="data-center-source-head"><span class="data-center-source-dot" aria-hidden="true"></span><span>${escapeHtml(card.source)}</span></div>
-        <strong>${escapeHtml(card.name)}</strong><div class="data-center-source-status">${escapeHtml(card.status)}</div><p>${escapeHtml(card.meta)}</p>
-        <button class="secondary-button" type="button" data-data-center-target="${escapeHtml(card.target)}"${card.importSource ? ` data-data-center-import-source="${escapeHtml(card.importSource)}"` : ""}${card.focusWfs ? " data-focus-wfs-mcp" : ""}>${escapeHtml(card.action)}</button>
+        <header class="data-center-source-head"><h3>${escapeHtml(card.name)}</h3><span>${escapeHtml(card.source)}</span></header>
+        <div class="data-center-source-status"><span class="data-center-source-dot" aria-hidden="true"></span>${escapeHtml(card.status)}</div>
+        <p>${escapeHtml(card.meta)}</p>
+        <footer><button class="secondary-button" type="button" aria-label="${escapeHtml(card.action)} · ${escapeHtml(card.name)}" data-data-center-target="${escapeHtml(card.target)}"${card.importSource ? ` data-data-center-import-source="${escapeHtml(card.importSource)}"` : ""}${card.focusWfs ? " data-focus-wfs-mcp" : ""}>${escapeHtml(card.action)}</button></footer>
       </article>`).join("");
     }
 
@@ -13330,8 +14094,16 @@
         ...run,
         storeName: workspace.storeAbbreviation || workspace.storeName || "当前店铺",
       }))).sort((left, right) => new Date(right.startedAt || 0) - new Date(left.startedAt || 0));
-      const renderRows = (items, empty) => items.slice(0, 40).map((run) => `<div class="connector-audit-row" data-status="${escapeHtml(run.status || "WAITING")}"><span>${connectorDateTime(run.startedAt)}</span><strong>${escapeHtml(run.sourceCode === "LINGXING_INVENTORY" ? "国内仓库存" : (connectorSourceCopy[run.sourceCode] || run.sourceCode))}</strong><span>${escapeHtml(connectorStatusCopy[run.status] || run.status)} · ${escapeHtml(run.storeName)}</span><span>${escapeHtml(run.message || "—")}</span></div>`).join("")
-        || `<div class="connector-audit-row"><span>${empty}</span><strong>任务执行后会在这里显示。</strong></div>`;
+      const renderRows = (items, empty) => items.slice(0, 40).map((run) => {
+        const status = run.status || "WAITING";
+        const sourceLabel = run.sourceCode === "LINGXING_INVENTORY" ? "国内仓库存" : connectorSourceCopy[run.sourceCode] || run.sourceCode;
+        return `<div class="connector-audit-row data-center-history-audit" data-status="${escapeHtml(status)}">
+          <div class="data-center-run-copy"><strong>${escapeHtml(sourceLabel)}</strong><small>${escapeHtml(run.storeName)}</small></div>
+          <span class="data-center-sync-state" data-status="${escapeHtml(status)}">${escapeHtml(connectorStatusCopy[status] || status)}</span>
+          <p>${escapeHtml(run.message || "—")}</p>
+          <time datetime="${escapeHtml(run.startedAt || "")}">${escapeHtml(connectorDateTime(run.startedAt))}</time>
+        </div>`;
+      }).join("") || `<div class="empty-grid-state"><strong>${empty}</strong><span>任务执行后会在这里显示。</span></div>`;
       if (list) list.innerHTML = renderRows(rows.filter((run) => run.sourceCode !== "LINGXING_INVENTORY"), "暂无采集连接器记录");
       if (domesticList) domesticList.innerHTML = renderRows(rows.filter((run) => run.sourceCode === "LINGXING_INVENTORY"), "暂无国内仓同步记录");
     }
@@ -13463,13 +14235,13 @@
         const store = workspace.storeAbbreviation || workspace.storeName || "当前店铺";
         const message = source.message || "失败时保留上次成功快照。";
         return `<article class="data-center-sync-plan-card data-center-domestic-mcp-card" data-status="${escapeHtml(status)}" data-enabled="${Boolean(source.enabled)}">
-          <div class="data-center-sync-plan-head"><div><span>每 6 小时 · 领星 MCP${entries.length > 1 ? ` · ${escapeHtml(store)}` : ""}</span><strong>领星国内仓库存</strong></div></div>
-          <div class="data-center-sync-counts"><span>上次写入<b>${source.lastSuccessAt ? integer(source.recordCount || 0) : "—"}</b></span><span>单位<b>SKU</b></span></div>
-          <p title="${escapeHtml(message)}">${escapeHtml(message)}</p>
-          <footer><span class="data-center-sync-state" data-status="${escapeHtml(status)}">${escapeHtml(connectorStatusCopy[status] || status)}</span><time>${source.lastSuccessAt ? `成功 ${connectorDateTime(source.lastSuccessAt)}` : "尚无成功记录"}</time></footer>
-          <button class="secondary-button" type="button" data-domestic-mcp-sync="${Number(workspace.workspaceId)}" aria-label="立即同步 ${escapeHtml(store)} 的领星国内仓库存" ${running || !source.enabled ? "disabled" : ""}>${running ? "同步中…" : "立即同步"}</button>
+          <header class="data-center-sync-plan-head"><div><h3>领星国内仓库存</h3><span>每 6 小时 · 领星 MCP${entries.length > 1 ? ` · ${escapeHtml(store)}` : ""}</span></div></header>
+          <dl class="data-center-sync-counts"><div><dt>上次写入</dt><dd>${source.lastSuccessAt ? `${integer(source.recordCount || 0)} SKU` : "—"}</dd></div></dl>
+          <div class="data-center-sync-meta"><span class="data-center-sync-state" data-status="${escapeHtml(status)}">${escapeHtml(connectorStatusCopy[status] || status)}</span><span>${source.lastSuccessAt ? `成功 ${escapeHtml(connectorDateTime(source.lastSuccessAt))}` : "尚无成功记录"}</span></div>
+          <p class="data-center-sync-note">${escapeHtml(message)}</p>
+          <footer class="data-center-sync-actions"><button class="secondary-button" type="button" data-domestic-mcp-sync="${Number(workspace.workspaceId)}" aria-label="${running ? "同步中" : "立即同步"} · ${escapeHtml(store)}领星国内仓库存" ${running || !source.enabled ? "disabled" : ""}>${running ? "同步中…" : "立即同步"}</button></footer>
         </article>`;
-      }).join("") || `<article class="data-center-sync-plan-card"><div class="data-center-sync-plan-head"><div><span>每 6 小时 · 领星 MCP</span><strong>领星国内仓库存</strong></div></div><p title="${escapeHtml(error || "请确认店铺已配置领星 MCP")}">${error ? "状态读取失败，请刷新计划。" : "暂无同步任务，请确认店铺已配置领星 MCP。"}</p></article>`;
+      }).join("") || `<article class="data-center-sync-plan-card"><header class="data-center-sync-plan-head"><div><h3>领星国内仓库存</h3><span>每 6 小时 · 领星 MCP</span></div></header><p class="data-center-sync-note">${error ? "状态读取失败，请刷新计划。" : "暂无同步任务，请确认店铺已配置领星 MCP。"}</p></article>`;
     }
 
     function renderConnectorStatus() {
@@ -13570,9 +14342,9 @@
         if (list && state.view === "data-center") list.innerHTML = `<div class="empty-grid-state"><strong>自动同步状态读取失败</strong><span>${escapeHtml(error.message)}</span></div>`;
         renderDomesticMcpCards(error.message);
         const history = $("#connectorRunHistoryList");
-        if (history && state.view === "data-center") history.innerHTML = `<div class="connector-audit-row"><span>执行记录读取失败</span><strong>${escapeHtml(error.message)}</strong></div>`;
+        if (history && state.view === "data-center") history.innerHTML = `<div class="empty-grid-state"><strong>执行记录读取失败</strong><span>${escapeHtml(error.message)}</span></div>`;
         const domesticHistory = $("#domesticMcpRunHistoryList");
-        if (domesticHistory) domesticHistory.innerHTML = `<div class="connector-audit-row"><span>执行记录读取失败</span><strong>${escapeHtml(error.message)}</strong></div>`;
+        if (domesticHistory) domesticHistory.innerHTML = `<div class="empty-grid-state"><strong>执行记录读取失败</strong><span>${escapeHtml(error.message)}</span></div>`;
       } finally {
         state.connectorsLoading = false;
       }
@@ -13641,7 +14413,8 @@
         const payload = await response.json();
         if (!response.ok || !payload.success) throw new Error(payload.message || `HTTP ${response.status}`);
         state.importBatches = payload.data || [];
-        body.innerHTML = state.importBatches.map((batch) => `<tr><td class="mono">#${batch.id}</td><td>${new Date(batch.startedAt).toLocaleString("zh-CN")}</td><td><span class="status-badge ${batch.status === "SUCCESS" ? "scale" : batch.status === "FAILED" ? "reduce" : "optimize"}">${escapeHtml(batch.status)}</span></td><td class="num">${integer(batch.discovered)}</td><td class="num">${integer(batch.imported)}</td><td class="num">${integer(batch.skipped)}</td><td class="num">${integer(batch.failed)}</td></tr>`).join("") || emptyRow(7, "还没有补录记录", "选择文件上传后，这里会显示处理结果。");
+        const statusLabels = { RUNNING: "导入中", SUCCESS: "导入成功", PARTIAL: "部分导入", FAILED: "导入失败" };
+        body.innerHTML = state.importBatches.map((batch) => `<tr><td class="mono">#${batch.id}</td><td>${escapeHtml(connectorDateTime(batch.startedAt))}</td><td><span class="data-center-sync-state" data-status="${escapeHtml(batch.status)}">${escapeHtml(statusLabels[batch.status] || batch.status)}</span></td><td class="num">${integer(batch.discovered)}</td><td class="num">${integer(batch.imported)}</td><td class="num">${integer(batch.skipped)}</td><td class="num">${integer(batch.failed)}</td></tr>`).join("") || emptyRow(7, "还没有补录记录", "选择文件上传后，这里会显示处理结果。");
       } catch (error) {
         body.innerHTML = emptyRow(7, "读取失败", escapeHtml(error.message));
       }
@@ -13651,27 +14424,30 @@
       const bar = $("#domesticSyncBar");
       const title = $("#domesticSyncTitle");
       const detail = $("#domesticSyncDetail");
-      if (!bar || !title || !detail) return;
       try {
         const response = await fetch("/api/inventory/domestic-source");
         const payload = await response.json();
         if (!response.ok || !payload.success) throw new Error(payload.message || `HTTP ${response.status}`);
         const status = payload.data || {};
         state.domesticSource = status;
-        const sourceLabel = status.activeSource === "LINGXING_MCP" ? "领星 MCP 自动同步" : status.activeSource === "PROJECT_CONNECTOR"
-          ? "工作台自动同步"
-          : status.activeSource === "FILE_UPLOAD" ? "XLSX 上传兜底" : "尚无数据";
-        bar.dataset.tone = status.activeSource === "NONE" || status.stale ? "warn" : "ok";
-        title.textContent = `国内仓库存 · 当前使用 ${sourceLabel}`;
-        detail.textContent = status.activeAt
-          ? `${new Date(status.activeAt).toLocaleString("zh-CN")} · ${integer(status.skuCount)} 个 SKU · ${integer(status.availableUnits)} 件${status.stale ? " · 自动数据已超过 36 小时" : ""}`
-          : "项目每天 08:00 自动读取；登录失效时请到自动同步页签重新登录，也可选择国内仓 XLSX 上传兜底。";
+        if (bar && title && detail) {
+          const sourceLabel = status.activeSource === "LINGXING_MCP" ? "领星 MCP 自动同步" : status.activeSource === "PROJECT_CONNECTOR"
+            ? "工作台自动同步"
+            : status.activeSource === "FILE_UPLOAD" ? "XLSX 上传兜底" : "尚无数据";
+          bar.dataset.tone = status.activeSource === "NONE" || status.stale ? "warn" : "ok";
+          title.textContent = `国内仓库存 · 当前使用 ${sourceLabel}`;
+          detail.textContent = status.activeAt
+            ? `${new Date(status.activeAt).toLocaleString("zh-CN")} · ${integer(status.skuCount)} 个 SKU · ${integer(status.availableUnits)} 件${status.stale ? " · 自动数据已超过 36 小时" : ""}`
+            : "项目每天 08:00 自动读取；登录失效时请到自动同步页签重新登录，也可选择国内仓 XLSX 上传兜底。";
+        }
         renderDataCenterOverview();
       } catch (error) {
         state.domesticSource = { activeSource: "NONE", error: error.message };
-        bar.dataset.tone = "error";
-        title.textContent = "国内仓库存数据源状态读取失败";
-        detail.textContent = error.message;
+        if (bar && title && detail) {
+          bar.dataset.tone = "error";
+          title.textContent = "国内仓库存数据源状态读取失败";
+          detail.textContent = error.message;
+        }
         renderDataCenterOverview();
       }
     }
@@ -13680,7 +14456,6 @@
       const bar = $("#wfsShipmentSyncBar");
       const title = $("#wfsShipmentSyncTitle");
       const detail = $("#wfsShipmentSyncDetail");
-      if (!bar || !title || !detail) return;
       try {
         const response = await fetch("/api/transit/source", { cache: "no-store" });
         const payload = await response.json();
@@ -13688,17 +14463,21 @@
         const status = payload.data || {};
         state.wfsShipmentSource = status;
         state.wfsShipmentSourceError = "";
-        const sourceLabel = wfsShipmentSourceLabel(status.activeSource);
-        bar.dataset.tone = status.activeSource === "NONE" || status.stale ? "warn" : "ok";
-        title.textContent = `WFS 货件 · 当前使用 ${sourceLabel}`;
-        detail.textContent = status.activeAt
-          ? `${connectorDateTime(status.activeAt)} · ${integer(status.shipmentCount)} 票货件 · ${integer(status.itemCount)} 条 SKU 明细 · 在途 ${integer(status.transitUnits)} 件${status.stale ? " · 数据待更新" : ""}`
-          : "每 6 小时通过领星 MCP 同步。需要应急时可在此补录原始货件 XLSX。";
+        if (bar && title && detail) {
+          const sourceLabel = wfsShipmentSourceLabel(status.activeSource);
+          bar.dataset.tone = status.activeSource === "NONE" || status.stale ? "warn" : "ok";
+          title.textContent = `WFS 货件 · 当前使用 ${sourceLabel}`;
+          detail.textContent = status.activeAt
+            ? `${connectorDateTime(status.activeAt)} · ${integer(status.shipmentCount)} 票货件 · ${integer(status.itemCount)} 条 SKU 明细 · 在途 ${integer(status.transitUnits)} 件${status.stale ? " · 数据待更新" : ""}`
+            : "每 6 小时通过领星 MCP 同步。需要应急时可在此补录原始货件 XLSX。";
+        }
       } catch (error) {
         state.wfsShipmentSourceError = error.message;
-        bar.dataset.tone = "error";
-        title.textContent = "WFS 货件数据源状态读取失败";
-        detail.textContent = error.message;
+        if (bar && title && detail) {
+          bar.dataset.tone = "error";
+          title.textContent = "WFS 货件数据源状态读取失败";
+          detail.textContent = error.message;
+        }
       } finally {
         renderWfsMcpCard();
         renderDataCenterOverview();
@@ -14480,10 +15259,15 @@
       closeCustomPeriod();
       applyPeriod(number(button.dataset.period));
     }));
+    let salesSearchTimer;
+    $("#salesRetryButton").addEventListener("click", loadSales);
     $("#salesSearch").addEventListener("input", (event) => {
       state.salesSearch = event.target.value;
       state.salesPage = 0;
-      renderSalesTable();
+      clearTimeout(salesSearchTimer);
+      salesSearchTimer = setTimeout(() => {
+        if (state.view === "sales") renderSalesTable();
+      }, 120);
     });
     $$("#salesGroupControls [data-sales-group]").forEach((button) => button.addEventListener("click", () => {
       state.salesGroup = button.dataset.salesGroup;
@@ -14754,6 +15538,11 @@
       state.productPage = 0;
       renderProductCatalog();
     });
+    $("#productSortSelect")?.addEventListener("change", (event) => {
+      state.productSort = event.target.value;
+      state.productPage = 0;
+      renderProductCatalog();
+    });
     $("#productPrevPage").addEventListener("click", () => {
       state.productPage = Math.max(0, state.productPage - 1);
       renderProductCatalog();
@@ -14795,6 +15584,11 @@
       if (!parentSku) return;
       closeProductDashboard({ restoreFocus: false });
       prepareOperation("PARENT_SKU", parentSku);
+    });
+    $("#productDashboardDelete").addEventListener("click", () => {
+      const parentSku = state.productDashboardSku;
+      if (!parentSku) return;
+      openProductDeleteDialog(parentSku);
     });
     $("#productDashboardScreen .product-dashboard-nav").addEventListener("click", (event) => {
       const link = event.target.closest("a[href^='#productDashboard']");
@@ -15484,6 +16278,10 @@
       pendingExportRows = null;
       $("#exportConfirmDialog").close();
     });
+    $("#productDeleteSubmit").addEventListener("click", (event) => confirmProductDelete(event.currentTarget));
+    $("#productDeleteCancel").addEventListener("click", closeProductDeleteDialog);
+    $("#productDeleteClose").addEventListener("click", closeProductDeleteDialog);
+    $("#productDeleteDialog").addEventListener("close", () => { pendingProductDeletion = null; });
     $("#recalculateForecast").addEventListener("click", async (event) => {
       const input = $("#forecastTargetDays");
       const targetDays = Number(input.value);
@@ -15526,9 +16324,31 @@
       closeTransitDatePicker(false);
       $("#transitDrawer").close();
     });
+    $("#transitDrawer").addEventListener("cancel", (event) => {
+      if (transitDatePickerState) {
+        event.preventDefault();
+        closeTransitDatePicker(true);
+      }
+    });
     $("#transitDrawer").addEventListener("close", () => closeTransitDatePicker(false));
     $("#closeTransitSkuDrawer").addEventListener("click", () => $("#transitSkuDrawer").close());
     $("#transitSkuDrawer").addEventListener("close", () => { transitDetail = null; });
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      const isOutsideDialog = (event, dialog) => {
+        const rect = dialog.getBoundingClientRect();
+        return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+      };
+      ["#transitDrawer", "#transitSkuDrawer"].forEach((selector) => {
+        const dialog = $(selector);
+        if (!dialog) return;
+        let pressedOutside = false;
+        dialog.addEventListener("pointerdown", (event) => { pressedOutside = isOutsideDialog(event, dialog); });
+        dialog.addEventListener("pointerup", (event) => {
+          if (pressedOutside && isOutsideDialog(event, dialog)) dialog.close();
+          pressedOutside = false;
+        });
+      });
+    }
     $("#transitDetailViews").addEventListener("click", (event) => {
       const toggle = event.target.closest("[data-transit-detail-view]");
       if (toggle) renderTransitShipmentDetail(toggle.dataset.transitDetailView);
@@ -15586,6 +16406,7 @@
       }
     });
     $("#exportButton").addEventListener("click", exportRecommendations);
+    initializeWorkbenchDateControls(document.body);
     initializeCustomPeriodControl();
     initializeImportControls();
     setDataCenterTab(state.dataCenterTab);
@@ -15627,6 +16448,68 @@
     });
     bindNavGroupToggles();
     $("#uploadImportPageButton")?.addEventListener("click", runImport);
+    $("#dataCenterDropzone")?.addEventListener("click", runImport);
+    $("#returnImportSummaryClose")?.addEventListener("click", () => {
+      const card = $("#returnImportSummaryCard");
+      if (card) card.hidden = true;
+    });
+    {
+      const uploadCard = $("#dataCenterUploadPanel .data-center-upload-card");
+      const dropzone = $("#dataCenterDropzone");
+      if (uploadCard && dropzone) {
+        let dragDepth = 0;
+        const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
+        const clearDrag = () => {
+          dragDepth = 0;
+          dropzone.classList.remove("is-dragging");
+        };
+        uploadCard.addEventListener("dragenter", (event) => {
+          if (!hasFiles(event) || state.importRunning) return;
+          event.preventDefault();
+          dragDepth += 1;
+          dropzone.classList.add("is-dragging");
+        });
+        uploadCard.addEventListener("dragover", (event) => {
+          if (!hasFiles(event) || state.importRunning) return;
+          event.preventDefault();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+          dropzone.classList.add("is-dragging");
+        });
+        uploadCard.addEventListener("dragleave", (event) => {
+          if (!hasFiles(event)) return;
+          dragDepth = Math.max(0, dragDepth - 1);
+          if (dragDepth === 0) dropzone.classList.remove("is-dragging");
+        });
+        uploadCard.addEventListener("drop", (event) => {
+          if (!hasFiles(event)) return;
+          event.preventDefault();
+          clearDrag();
+          if (state.importRunning) return;
+          const droppedFiles = event.dataTransfer?.files;
+          if (!droppedFiles || !droppedFiles.length) return;
+          const droppedValid = Array.from(droppedFiles).filter((file) => {
+            const name = String(file?.name || "");
+            return name.toLowerCase().endsWith(".xlsx") && !name.startsWith("~$");
+          });
+          const allMonthlyReturns = droppedValid.length > 0 && droppedValid.every((file) =>
+            /^Customer returns-\d{6}\.xlsx$/i.test(String(file?.name || "").trim()));
+          if (allMonthlyReturns) {
+            state.importSources = new Set(["RETURN_ORDER"]);
+            syncImportControls();
+          }
+          const selectedSources = importSources
+            .map((source) => source.key)
+            .filter((key) => state.importSources.has(key));
+          if (selectedSources.length !== 1) {
+            showToast("请先选择一种补录类型后再拖入文件。");
+            return;
+          }
+          closeImportScopes();
+          uploadWorkspaceImport(droppedFiles, selectedSources[0]);
+        });
+        window.addEventListener("dragend", clearDrag);
+      }
+    }
     $("#productImportTabs")?.addEventListener("click", (event) => {
       const button = event.target.closest("[data-product-import-tab]");
       if (!button) return;
@@ -15700,7 +16583,7 @@
     }));
 
     loadDecisionConfig();
-    $("#sidebarSourceTime").textContent = sourceTimeText();
+    renderTopbarSalesDate();
     $("#operationOccurredAt").value = localDateTimeValue();
     const repNavReminder = $("#repNavReminder");
     if (repNavReminder) repNavReminder.addEventListener("click", () => {
@@ -15719,8 +16602,8 @@
       });
     }
   </script>
-  <script src="returns.js?v=20261125-db-scope" defer></script>
-  <script type="module" src="dist/workbench-ui.js?v=20261125-db-scope"></script>
+  <script src="returns.js?v=20261125-analytics-loading" defer></script>
+  <script type="module" src="dist/workbench-ui.js?v=20261204-wfs-fee-diag3"></script></script>
   <dialog class="image-lightbox" id="imageLightbox" aria-label="图片放大查看">
     <figure class="image-lightbox-figure">
       <button class="image-lightbox-close" type="button" aria-label="关闭">×</button>

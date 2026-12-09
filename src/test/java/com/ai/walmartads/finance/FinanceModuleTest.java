@@ -1,5 +1,6 @@
 package com.ai.walmartads.finance;
 
+import com.ai.walmartads.product.application.RefundRateService;
 import com.ai.walmartads.workspace.WorkspaceContext;
 import com.ai.walmartads.workspace.WorkspacePrincipal;
 import com.ai.walmartads.workspace.WorkspaceSqlGuard;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
@@ -20,10 +22,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
 class FinanceModuleTest {
 
@@ -148,6 +152,58 @@ class FinanceModuleTest {
             assertThat(detail.category()).isEqualTo("睡衣套装");
             assertThat(detail.lifetime().profitCny()).isEqualByComparingTo("767.55");
             assertThat(detail.months()).hasSize(1);
+        } finally {
+            ds.destroy();
+        }
+    }
+
+    @Test
+    void mergesManualLifecycleClearanceIntoFinanceViews() throws Exception {
+        SingleConnectionDataSource ds = createEstimateFixture();
+        try {
+            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            jdbc.execute("""
+                    create table wm_ads_parent_lifecycle (
+                        workspace_id bigint not null,
+                        parent_sku varchar(180) not null,
+                        replenishment_mode varchar(20) not null,
+                        season_type varchar(20) not null,
+                        updated_at timestamp not null,
+                        primary key (workspace_id, parent_sku)
+                    )""");
+            jdbc.update("""
+                    insert into wm_ads_parent_lifecycle
+                        (workspace_id, parent_sku, replenishment_mode, season_type, updated_at)
+                    values (1, 'LAB1001', 'CLEARANCE', 'SEASONAL', current_timestamp)
+                    """);
+            WorkspaceContext.set(new WorkspacePrincipal(1L, "示例店铺", "ACTIVE", "110", "示例店铺", "LAB", true, 1L));
+
+            FinanceAnalyticsService analytics = new FinanceAnalyticsService(jdbc);
+            var overview = analytics.overview("2026-10", "2026-10", false, null, null, null, null);
+            var manual = overview.styles().stream()
+                    .filter(s -> s.parentSku().equals("LAB1001"))
+                    .findFirst().orElseThrow();
+            assertThat(manual.clearance()).isTrue();
+            assertThat(manual.manualClearance()).isTrue();
+            assertThat(overview.filterOptions().statuses()).contains("清算");
+
+            var financeClearance = overview.styles().stream()
+                    .filter(s -> s.parentSku().equals("LAB1002"))
+                    .findFirst().orElseThrow();
+            assertThat(financeClearance.clearance()).isTrue();
+            assertThat(financeClearance.manualClearance()).isFalse();
+
+            var detail = analytics.styleDetail("LAB1001", false);
+            assertThat(detail.clearance()).isTrue();
+            assertThat(detail.manualClearance()).isTrue();
+
+            jdbc.update("update wm_ads_parent_lifecycle set replenishment_mode = 'NORMAL' where parent_sku = 'LAB1001'");
+            var after = analytics.overview("2026-10", "2026-10", false, null, null, null, null);
+            var cleared = after.styles().stream()
+                    .filter(s -> s.parentSku().equals("LAB1001"))
+                    .findFirst().orElseThrow();
+            assertThat(cleared.clearance()).isFalse();
+            assertThat(cleared.manualClearance()).isFalse();
         } finally {
             ds.destroy();
         }
@@ -314,7 +370,13 @@ class FinanceModuleTest {
                         (5, 1, date '2026-11-16', date '2026-11-22', date '2026-11-19',
                          'InventoryDisposalOrder', 'LAB1001-M-WFS', 'LAB1001', 1, 0.50),
                         (6, 1, date '2026-11-16', date '2026-11-22', date '2026-11-19',
-                         'StorageFee', 'LAB1001-M-WFS', 'LAB1001', 1, 9.00)
+                         'StorageFee', 'LAB1001-M-WFS', 'LAB1001', 1, 9.00),
+                        (7, 1, date '2026-11-16', date '2026-11-22', date '2026-11-19',
+                         'DiscountAdjustment', 'LAB1001-M-WFS', 'LAB1001', 1, -1.25),
+                        (8, 1, date '2026-11-16', date '2026-11-22', date '2026-11-19',
+                         'DamageInWarehouse', 'LAB1001-M-WFS', 'LAB1001', 1, -0.50),
+                        (9, 1, date '2026-11-16', date '2026-11-22', date '2026-11-19',
+                         'MiscWfsCredit', 'LAB1001-M-WFS', 'LAB1001', 1, -0.75)
                     """);
             jdbc.update("""
                     insert into wm_ads_wfs_storage_fee
@@ -328,13 +390,17 @@ class FinanceModuleTest {
             assertThat(withWfs.meta().estimateContext().storageCoveredDays()).isEqualTo(2);
             assertThat(withWfs.meta().estimateContext().wfsCoveredThrough()).isEqualTo("2026-11-22");
             assertThat(withWfs.meta().estimateContext().storageCoveredThrough()).isEqualTo("2026-11-22");
-            assertThat(withWfs.kpi().wfsFeeUsd()).isEqualByComparingTo("-17.25");
+            // FulfillmentFee (17.25) + DiscountAdjustment (-1.25) = 16.00 net WFS fee
+            assertThat(withWfs.kpi().wfsFeeUsd()).isEqualByComparingTo("-16.00");
             assertThat(withWfs.kpi().storageFeeUsd()).isEqualByComparingTo("-6.00");
-            assertThat(withWfs.kpi().inventoryReimbursementUsd()).isEqualByComparingTo("1.00");
+            // LostInventory (-1.00) + Refund (-2.00) + DamageInWarehouse (-0.50) = +3.50 reimbursement
+            assertThat(withWfs.kpi().inventoryReimbursementUsd()).isEqualByComparingTo("3.50");
             assertThat(withWfs.kpi().inventoryDisposalUsd()).isEqualByComparingTo("-0.50");
-            assertThat(withWfs.kpi().otherPlatformFeeUsd()).isEqualByComparingTo("2.00");
+            assertThat(withWfs.kpi().otherPlatformFeeUsd()).isEqualByComparingTo("0.75");
             assertThat(withWfs.meta().estimateContext().operatingProfitCny()).isEqualByComparingTo(
-                    withWfs.kpi().grossProfitCny().subtract(withWfs.kpi().avgExchangeRate()).setScale(2, java.math.RoundingMode.HALF_UP));
+                    withWfs.kpi().grossProfitCny()
+                            .subtract(new BigDecimal("3.50").multiply(withWfs.kpi().avgExchangeRate()))
+                            .setScale(2, java.math.RoundingMode.HALF_UP));
             var storageOnly = withWfs.styles().stream().filter(s -> s.parentSku().equals("LAB1004"))
                     .findFirst().orElseThrow();
             assertThat(storageOnly.salesQty()).isZero();
@@ -423,6 +489,290 @@ class FinanceModuleTest {
                     "select count(*) from wm_ads_finance_commission_rule where workspace_id = 2", Integer.class))
                     .isEqualTo(1);
             assertThat(rules.remove(updated.getFirst().id())).isEmpty();
+        } finally {
+            ds.destroy();
+        }
+    }
+
+    @Test
+    void customRangeSupportsArbitraryWindowExcludesUnsettledAdDaysAndReconcilesDailyTotals() throws Exception {
+        SingleConnectionDataSource ds = createEstimateFixture();
+        try {
+            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            // Order inside an already-finalized October billing cycle (before 2026-10-17)
+            jdbc.update("""
+                    insert into wm_ads_order_record_valid values
+                        (1, 1, date '2026-10-10', 'LAB1001-M-WFS', 'LAB1001', 10, 20.00)
+                    """);
+            jdbc.update("insert into wm_ads_dashboard_ad_daily values (1, date '2026-10-10', 15.00)");
+            jdbc.update("insert into wm_ads_dashboard_ad_sku_daily values (1, date '2026-10-10', 'LAB1001', 15.00)");
+
+            FinanceAnalyticsService service = new FinanceAnalyticsService(jdbc);
+
+            // 1. Span overlapping finalized October cycle + pending November cycle, with onlySettledAdDays=true.
+            // Latest settled ad date is 2026-11-18, so 2026-11-19 (30 units) must be auto-excluded.
+            FinanceAnalyticsService.CustomRangePayload settled = service.customRange(
+                    LocalDate.of(2026, 10, 10),
+                    LocalDate.of(2026, 11, 19),
+                    true,
+                    false,
+                    null,
+                    new BigDecimal("7.0000"),
+                    new BigDecimal("100.00")
+            );
+            assertThat(settled.meta().effectiveStartDate()).isEqualTo("2026-10-10");
+            assertThat(settled.meta().effectiveEndDate()).isEqualTo("2026-11-18");
+            assertThat(settled.meta().requestedDays()).isEqualTo(41);
+            assertThat(settled.meta().effectiveDays()).isEqualTo(40);
+            assertThat(settled.meta().excludedUnsettledAdDays()).isEqualTo(1);
+            assertThat(settled.meta().exchangeRateUsed()).isEqualByComparingTo("7.0000");
+            assertThat(settled.meta().offsiteFeeCnyUsed()).isEqualByComparingTo("100.00");
+
+            // Included orders: 10 (Oct 10) + 100 (Oct 25) + 20 (Nov 10) = 130 units
+            assertThat(settled.kpi()).isNotNull();
+            assertThat(settled.kpi().salesQty()).isEqualTo(130);
+            assertThat(settled.kpi().salesRevenueUsd()).isEqualByComparingTo("2360.00");
+            assertThat(settled.kpi().adSpendUsd()).isEqualByComparingTo("-115.00");
+            assertThat(settled.dailyTrend()).hasSize(40);
+
+            int dailyQtySum = settled.dailyTrend().stream().mapToInt(FinanceAnalyticsService.DailyTrendPoint::salesQty).sum();
+            BigDecimal dailyRevSum = settled.dailyTrend().stream()
+                    .map(FinanceAnalyticsService.DailyTrendPoint::salesRevenueUsd)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal dailyAdSum = settled.dailyTrend().stream()
+                    .map(FinanceAnalyticsService.DailyTrendPoint::adSpendUsd)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal dailyProfitSum = settled.dailyTrend().stream()
+                    .map(FinanceAnalyticsService.DailyTrendPoint::grossProfitCny)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+            assertThat(dailyQtySum).isEqualTo(settled.kpi().salesQty());
+            assertThat(dailyRevSum).isEqualByComparingTo(settled.kpi().salesRevenueUsd());
+            assertThat(dailyAdSum).isEqualByComparingTo(settled.kpi().adSpendUsd().abs());
+            assertThat(dailyProfitSum).isCloseTo(settled.kpi().grossProfitCny(), within(new BigDecimal("0.50")));
+
+            // 2. With onlySettledAdDays=false, 2026-11-19 (30 units) is included and flagged adCovered=false.
+            FinanceAnalyticsService.CustomRangePayload includeUnsettled = service.customRange(
+                    LocalDate.of(2026, 10, 10),
+                    LocalDate.of(2026, 11, 19),
+                    false,
+                    false,
+                    null,
+                    new BigDecimal("7.0000"),
+                    BigDecimal.ZERO
+            );
+            assertThat(includeUnsettled.meta().effectiveEndDate()).isEqualTo("2026-11-19");
+            assertThat(includeUnsettled.meta().excludedUnsettledAdDays()).isEqualTo(0);
+            assertThat(includeUnsettled.kpi().salesQty()).isEqualTo(160);
+            assertThat(includeUnsettled.dailyTrend().getLast().date()).isEqualTo("2026-11-19");
+            assertThat(includeUnsettled.dailyTrend().getLast().adCovered()).isFalse();
+
+            // 3. Window entirely after latest settled ad date returns empty payload with reason.
+            FinanceAnalyticsService.CustomRangePayload fullyExcluded = service.customRange(
+                    LocalDate.of(2026, 11, 19),
+                    LocalDate.of(2026, 11, 19),
+                    true,
+                    true,
+                    null,
+                    null,
+                    null
+            );
+            assertThat(fullyExcluded.kpi()).isNull();
+            assertThat(fullyExcluded.meta().effectiveDays()).isEqualTo(0);
+            assertThat(fullyExcluded.meta().excludedUnsettledAdDays()).isEqualTo(1);
+            assertThat(fullyExcluded.meta().emptyReason()).contains("2026-11-18");
+
+            // 4. Invalid range guards
+            assertThatThrownBy(() -> service.customRange(
+                    LocalDate.of(2026, 11, 18), LocalDate.of(2026, 11, 10), true, true, null, null, null))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("不能早于");
+            assertThatThrownBy(() -> service.customRange(
+                    LocalDate.of(2025, 1, 1), LocalDate.of(2026, 11, 18), true, true, null, null, null))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("366");
+        } finally {
+            ds.destroy();
+        }
+    }
+
+    @Test
+    void customRangeFallsBackToManualRefundOnLowSample() throws Exception {
+        SingleConnectionDataSource ds = createEstimateFixture();
+        try {
+            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            jdbc.update("""
+                    insert into wm_ads_profit_assumption values
+                        (1, 'LAB1004', 20.0, 4.0, 4.5, 0.22, false)
+                    """);
+            jdbc.update("""
+                    insert into wm_ads_order_record_valid values
+                        (1, 1, date '2026-10-25', 'LAB1004-L-WFS', 'LAB1004', 50, 20.00)
+                    """);
+
+            RefundRateService stubRefund = new RefundRateService(new NamedParameterJdbcTemplate(jdbc)) {
+                @Override
+                public Map<String, ParentRefundStat> statsByParent() {
+                    return Map.of(
+                            // Low sample (< 100 sold units): manual refund rate 0.25 should take over
+                            "LAB1001", new ParentRefundStat(new BigDecimal("0.05"), 40, 2),
+                            // Sufficient sample (>= 100 sold units): cumulative 0.08 should be kept
+                            "LAB1004", new ParentRefundStat(new BigDecimal("0.08"), 250, 20)
+                    );
+                }
+            };
+            FinanceEstimateService estimateService = new FinanceEstimateService(
+                    jdbc, stubRefund, new FinanceCommissionRuleService(jdbc));
+            FinanceAnalyticsService analytics = new FinanceAnalyticsService(jdbc, estimateService);
+
+            FinanceAnalyticsService.CustomRangePayload withFallback = analytics.customRange(
+                    LocalDate.of(2026, 10, 25),
+                    LocalDate.of(2026, 10, 25),
+                    true,
+                    true,
+                    100,
+                    null,
+                    null
+            );
+            assertThat(withFallback.meta().lowSampleFallbackSkuCount()).isEqualTo(1);
+            var lowSampleSku = withFallback.styles().stream()
+                    .filter(s -> s.parentSku().equals("LAB1001")).findFirst().orElseThrow();
+            var highSampleSku = withFallback.styles().stream()
+                    .filter(s -> s.parentSku().equals("LAB1004")).findFirst().orElseThrow();
+            assertThat(lowSampleSku.refundBasis()).isEqualTo("MANUAL_LOW_SAMPLE");
+            assertThat(lowSampleSku.unitRefundRate()).isEqualByComparingTo("0.2500");
+            assertThat(highSampleSku.refundBasis()).isEqualTo("CUMULATIVE");
+            assertThat(highSampleSku.unitRefundRate()).isEqualByComparingTo("0.0800");
+
+            FinanceAnalyticsService.CustomRangePayload withoutFallback = analytics.customRange(
+                    LocalDate.of(2026, 10, 25),
+                    LocalDate.of(2026, 10, 25),
+                    true,
+                    false,
+                    100,
+                    null,
+                    null
+            );
+            assertThat(withoutFallback.meta().lowSampleFallbackSkuCount()).isEqualTo(0);
+            var rawSku = withoutFallback.styles().stream()
+                    .filter(s -> s.parentSku().equals("LAB1001")).findFirst().orElseThrow();
+            assertThat(rawSku.refundBasis()).isEqualTo("CUMULATIVE");
+            assertThat(rawSku.unitRefundRate()).isEqualByComparingTo("0.0500");
+        } finally {
+            ds.destroy();
+        }
+    }
+
+    @Test
+    void usesSellerActualReturnsZeroRecoveryAndFinanceFirstLegPriority() throws Exception {
+        SingleConnectionDataSource ds = createEstimateFixture();
+        try {
+            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            // Add created_at to wm_ads_import_file for ReturnQuerySupport.ACTIVE_RETURN_CTE
+            jdbc.execute("alter table wm_ads_import_file add column created_at timestamp default timestamp '2026-10-31 10:00:00'");
+            jdbc.execute("""
+                    create table wm_ads_sku_mapping (
+                        workspace_id bigint not null,
+                        item_id varchar(80),
+                        sku varchar(180),
+                        parent_sku varchar(80),
+                        current_version boolean not null default true
+                    )""");
+            jdbc.execute("""
+                    create table wm_ads_return_order (
+                        id bigint primary key,
+                        workspace_id bigint not null,
+                        import_file_id bigint not null,
+                        business_key varchar(180) not null,
+                        report_month date not null,
+                        request_date date not null,
+                        item_id varchar(80),
+                        parent_sku varchar(80),
+                        quantity decimal(18,4) not null,
+                        current_status varchar(80),
+                        order_amount decimal(18,4),
+                        total_refund_amount decimal(18,4),
+                        refund_covered_by varchar(80)
+                    )""");
+
+            // Give LAB1001 an assumption with purchase=30.0 and rough first_leg=12.0;
+            // Finance 2026-10 had 60 units with first_leg=500.0 => 8.333333/unit (must win over rough 12.0!).
+            jdbc.update("update wm_ads_profit_assumption set purchase_cost = 30.0, first_leg = 12.0 where parent_sku = 'LAB1001'");
+
+            // October monthly return report covers 2026-10-01..2026-10-31 (max request_date Oct 30 >= Oct 29 => full month).
+            // Row 1: Seller RETURN_INVOICED (5 units on Oct 25) -> counted ($90 at ASP $18, comm credit $9 at 10%).
+            // Row 2: Walmart-covered RETURN_INVOICED (3 units on Oct 25) -> excluded!
+            // Row 3: Pending non-invoiced return (2 units on Oct 25) -> excluded!
+            // Row 4: Duplicate business_key superseded by newer active file -> deduplicated!
+            jdbc.update("insert into wm_ads_import_file (id, workspace_id, active, created_at) values (3, 1, true, timestamp '2026-11-05 10:00:00')");
+            jdbc.update("""
+                    insert into wm_ads_return_order values
+                        (1, 1, 1, 'BK-1', date '2026-10-01', date '2026-10-25', 'ITEM1', 'LAB1001', 2, 'RETURN_INVOICED', 0, 38.52, 'Seller'),
+                        (2, 1, 3, 'BK-1', date '2026-10-01', date '2026-10-25', 'ITEM1', 'LAB1001', 5, 'RETURN_INVOICED', 0, 96.30, 'Seller'),
+                        (3, 1, 3, 'BK-2', date '2026-10-01', date '2026-10-25', 'ITEM1', 'LAB1001', 3, 'RETURN_INVOICED', 0, 57.78, 'Walmart'),
+                        (4, 1, 3, 'BK-3', date '2026-10-01', date '2026-10-30', 'ITEM1', 'LAB1001', 2, 'INITIATED', 0, 38.52, 'Seller')
+                    """);
+
+            FinanceAnalyticsService analytics = new FinanceAnalyticsService(jdbc);
+            // Window 2026-10-25..2026-11-10: Oct 25..31 (7d) return-covered, Nov 1..10 (10d) uncovered => mixed ACTUAL_PLUS_RATE!
+            var mixed = analytics.customRange(
+                    LocalDate.of(2026, 10, 25),
+                    LocalDate.of(2026, 11, 10),
+                    true,
+                    false,
+                    null,
+                    new BigDecimal("7.0000"),
+                    BigDecimal.ZERO
+            );
+            assertThat(mixed.meta().returnActualUsed()).isTrue();
+            assertThat(mixed.meta().returnCoveredDays()).isEqualTo(7);
+            assertThat(mixed.meta().returnCoveredThrough()).isEqualTo("2026-10-31");
+            assertThat(mixed.meta().refundCostRecoveryRate()).isEqualByComparingTo("0");
+
+            // LAB1001 sold 100 units on Oct 25 (all in return-covered month) at $18 => $1800 rev, $180 gross comm.
+            // Actual Seller returns = 5 units => -$90.00 refund, +$9.00 comm credit => -$171.00 net comm.
+            // Purchase = 100 * 30.0 = 3000.00 (0% recovery!); First-leg = 100 * (500/60) = 833.33 (finance priority!).
+            var lab1001 = mixed.styles().stream().filter(s -> s.parentSku().equals("LAB1001")).findFirst().orElseThrow();
+            assertThat(lab1001.refundBasis()).isEqualTo("ACTUAL_PLUS_RATE");
+            assertThat(lab1001.refundQty()).isEqualTo(5);
+            assertThat(lab1001.refundUsd()).isEqualByComparingTo("-90.00");
+            assertThat(lab1001.commissionUsd()).isEqualByComparingTo("-171.00");
+            assertThat(lab1001.costBasis()).isEqualTo("ASSUMPTION_FINANCE_FREIGHT");
+            assertThat(lab1001.purchaseCostCny()).isEqualByComparingTo("3000.00");
+            assertThat(lab1001.firstLegCostCny()).isCloseTo(new BigDecimal("833.33"), within(new BigDecimal("0.05")));
+
+            // LAB1003 sold 20 units on Nov 10 (uncovered by Oct return file) => uses manual 15% refund rate (3 units, -$54)
+            // and 0% recovery full supply cost: purchase = 20 * 25 = 500.00, first-leg = 20 * 5 = 100.00.
+            var lab1003 = mixed.styles().stream().filter(s -> s.parentSku().equals("LAB1003")).findFirst().orElseThrow();
+            assertThat(lab1003.costBasis()).isEqualTo("PROFIT_ASSUMPTION");
+            assertThat(lab1003.refundQty()).isEqualTo(3);
+            assertThat(lab1003.refundUsd()).isEqualByComparingTo("-54.00");
+            assertThat(lab1003.purchaseCostCny()).isEqualByComparingTo("500.00");
+            assertThat(lab1003.firstLegCostCny()).isEqualByComparingTo("100.00");
+
+            // Daily reconciliation check across mixed actual + estimated days
+            BigDecimal dailyRefundSum = mixed.dailyTrend().stream()
+                    .map(FinanceAnalyticsService.DailyTrendPoint::refundUsd)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal dailyProfitSum = mixed.dailyTrend().stream()
+                    .map(FinanceAnalyticsService.DailyTrendPoint::grossProfitCny)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            assertThat(dailyRefundSum).isEqualByComparingTo("144.00");
+            assertThat(dailyProfitSum).isCloseTo(mixed.kpi().grossProfitCny(), within(new BigDecimal("0.50")));
+
+            // Fully return-covered window (Oct 25..31) uses pure ACTUAL_RETURN
+            var octOnly = analytics.customRange(
+                    LocalDate.of(2026, 10, 25),
+                    LocalDate.of(2026, 10, 31),
+                    true,
+                    true,
+                    100,
+                    new BigDecimal("7.0000"),
+                    BigDecimal.ZERO
+            );
+            assertThat(octOnly.meta().returnCoveredDays()).isEqualTo(7);
+            assertThat(octOnly.meta().lowSampleFallbackSkuCount()).isZero();
+            assertThat(octOnly.styles().getFirst().refundBasis()).isEqualTo("ACTUAL_RETURN");
+            assertThat(octOnly.costBreakdown().stream().filter(b -> b.key().equals("refund")).findFirst().orElseThrow().sourceTag())
+                    .isEqualTo("实退明细");
         } finally {
             ds.destroy();
         }

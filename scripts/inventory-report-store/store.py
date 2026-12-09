@@ -139,7 +139,7 @@ def store_snapshot(cursor, style_id, rows, meta, *, current, fallback=None):
     return snapshot_id
 
 
-def save_page(cursor, slug, filename, kind, packed, updated):
+def save_page(cursor, slug, filename, kind, packed, updated, summary=None):
     raw = gzip.decompress(packed)
     if slug == "fantaslook" and kind == "edition":
         raw = embed_size_filters(cursor, slug, raw, HERE)
@@ -147,14 +147,16 @@ def save_page(cursor, slug, filename, kind, packed, updated):
     match = re.search(rb"<title[^>]*>(.*?)</title>", raw, re.S | re.I)
     title = match[1].decode("utf-8").strip() if match else filename
     cursor.execute("""
-        INSERT INTO report_pages (brand_slug,filename,kind,title,updated_at,content_hash,html_gzip)
-        VALUES (%s,%s,%s,%s,%s,%s,%s)
+        INSERT INTO report_pages (brand_slug,filename,kind,title,summary,updated_at,content_hash,html_gzip)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
         ON DUPLICATE KEY UPDATE
             title=IF(VALUES(updated_at)>=updated_at,VALUES(title),title),
+            summary=IF(VALUES(updated_at)>=updated_at,VALUES(summary),summary),
             content_hash=IF(VALUES(updated_at)>=updated_at,VALUES(content_hash),content_hash),
             html_gzip=IF(VALUES(updated_at)>=updated_at,VALUES(html_gzip),html_gzip),
             updated_at=GREATEST(updated_at,VALUES(updated_at))
-        """, (slug, filename, kind, title, updated, sha256(raw).digest(), packed))
+        """, (slug, filename, kind, title, to_json(summary) if summary is not None else None,
+              updated, sha256(raw).digest(), packed))
 
 
 def import_reports(connection, source, renderer):

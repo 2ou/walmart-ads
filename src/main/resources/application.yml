@@ -1,6 +1,10 @@
 server:
   address: ${WALMART_ADS_SERVER_ADDRESS:127.0.0.1}
   port: ${WALMART_ADS_PORT:8081}
+  tomcat:
+    threads:
+      max: 30
+      min-spare: 4
   compression:
     enabled: true
     min-response-size: 1024
@@ -13,12 +17,14 @@ spring:
     url: ${WALMART_ADS_DB_URL:jdbc:mysql://127.0.0.1:3306/walmart_ads?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true}
     username: ${WALMART_ADS_DB_USERNAME:root}
     password: ${WALMART_ADS_DB_PASSWORD:root}
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
   servlet:
     multipart:
       max-file-size: 100MB
       max-request-size: 105MB
-      # Keep accepted workbooks in request memory so browser uploads never create application-local files.
-      file-size-threshold: 100MB
+      file-size-threshold: 10MB
   jpa:
     open-in-view: false
     hibernate:
@@ -39,7 +45,6 @@ walmart:
   ads:
     # 历史工作簿入口已退役；截止日仍用于读取数据库中既有历史导入版本。
     historical-end-date-exclusive: ${WALMART_ADS_HISTORICAL_END_DATE_EXCLUSIVE:2026-07-21}
-    forecast-service-url: ${WALMART_ADS_FORECAST_SERVICE_URL:http://127.0.0.1:8091}
     # AI / KIE 配置：也可用外部 config/application.yml（已 gitignore）覆盖，重启生效。
     ai:
       kie:

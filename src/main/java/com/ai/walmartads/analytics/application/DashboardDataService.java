@@ -164,9 +164,12 @@ public class DashboardDataService {
      * 是 T+1，两者最新日期经常差一天。页面「当日 / 最新业务日」在订单语境下应以订单为准。
      */
     private LocalDate latestOrderDate() {
-        LocalDate latest = jdbc.getJdbcTemplate().queryForObject(
-                "select max(order_date) from wm_ads_order_record_valid where order_date is not null", LocalDate.class);
-        return latest == null ? UsBusinessDate.usToday() : latest;
+        return jdbc.queryForObject("""
+                select max(orders.order_date)
+                  from wm_ads_order_record_valid orders
+                  join wm_ads_import_file file on file.id = orders.import_file_id and file.active = true
+                 where orders.order_date is not null
+                """, new MapSqlParameterSource(), LocalDate.class);
     }
 
     static LocalDate comparableLatestDate(LocalDate orderLatestDate, LocalDate adLatestDate, LocalDate usToday) {
@@ -195,7 +198,7 @@ public class DashboardDataService {
                 new SourceRows(0, 0, 0, 0), "Bootstrap metadata only; no customer PII is exposed.",
                 orderLatestDate, latestDate, latestDate,
                 comparableLatestDate(orderLatestDate, latestDate, UsBusinessDate.visibleSalesDate()),
-                null, null, WorkspaceContext.current().map(principal -> principal.workspaceId()).orElse(null));
+                orderLatestDate != null, null, WorkspaceContext.current().map(principal -> principal.workspaceId()).orElse(null));
         Defaults defaults = new Defaults(7, 5.0, 1.5, 20, 10.0, 10);
         return new DashboardPayload(meta, defaults, List.of(), List.of(), List.of());
     }

@@ -1,12 +1,8 @@
 package com.ai.walmartads.inventory.application;
 
 import com.ai.walmartads.workspace.WorkspaceContext;
-import com.fasterxml.jackson.annotation.JsonProperty;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.MediaType;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
-import org.springframework.web.client.RestClient;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -16,48 +12,31 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
-/** Client for the loopback-only Python StatsForecast process. */
+/** In-process replenishment forecast client backed by {@link LocalForecastEngine}. */
 @Component
 public class StatsForecastClient {
 
-    private final String baseUrl;
-    private volatile RestClient restClient;
+    private final LocalForecastEngine forecastEngine;
     private volatile String lastFailureReason;
     private final ConcurrentMap<String, ForecastResult> lastSuccessful = new ConcurrentHashMap<>();
 
-    public StatsForecastClient(
-            @Value("${walmart.ads.forecast-service-url:http://127.0.0.1:8091}") String baseUrl
-    ) {
-        this.baseUrl = baseUrl;
+    @Autowired
+    public StatsForecastClient(LocalForecastEngine forecastEngine) {
+        this.forecastEngine = forecastEngine;
+    }
+
+    public StatsForecastClient(String ignoredBaseUrl) {
+        this(new LocalForecastEngine());
     }
 
     public Map<String, ForecastResult> forecast(Map<String, List<Observation>> historyByParent, int horizon) {
         if (historyByParent.isEmpty()) {
             return Map.of();
         }
-        List<SeriesRequest> series = historyByParent.entrySet().stream()
-                .map(entry -> new SeriesRequest(
-                        entry.getKey(),
-                        entry.getValue().stream()
-                                .map(observation -> new ObservationPayload(
-                                        observation.ds().toString(), observation.y()))
-                                .toList()
-                ))
-                .toList();
         try {
-            ForecastResponse response = restClient().post()
-                    .uri("/forecast")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(new ForecastRequest(horizon, series))
-                    .retrieve()
-                    .body(ForecastResponse.class);
-            if (response == null || response.results() == null) {
-                throw new IllegalStateException("Forecast service returned an empty response");
-            }
-            Map<String, ForecastResult> result = new LinkedHashMap<>();
-            response.results().forEach(item -> result.put(item.uniqueId(), item.toForecastResult()));
+            Map<String, ForecastResult> result = forecastEngine.forecastAll(historyByParent, horizon);
             if (result.size() != historyByParent.size()) {
-                throw new IllegalStateException("Forecast service did not return every parent style");
+                throw new IllegalStateException("Forecast engine did not return every parent style");
             }
             lastFailureReason = null;
             long workspaceId = WorkspaceContext.requireId();
@@ -124,24 +103,6 @@ public class StatsForecastClient {
         return normalized.length() <= 240 ? normalized : normalized.substring(0, 240) + "...";
     }
 
-    private RestClient restClient() {
-        RestClient current = restClient;
-        if (current != null) {
-            return current;
-        }
-        synchronized (this) {
-            if (restClient == null) {
-                // Use HttpURLConnection rather than the JDK HttpClient so the
-                // loopback-only sidecar also works in restricted local runtimes.
-                restClient = RestClient.builder()
-                        .baseUrl(baseUrl)
-                        .requestFactory(new SimpleClientHttpRequestFactory())
-                        .build();
-            }
-            return restClient;
-        }
-    }
-
     public record Observation(LocalDate ds, Double y) {
     }
 
@@ -153,46 +114,6 @@ public class StatsForecastClient {
             boolean modelSelected,
             Double modelWmape,
             Double baselineWmape
-    ) {
-    }
-
-    private record ForecastRequest(int horizon, List<SeriesRequest> series) {
-    }
-
-    private record SeriesRequest(@JsonProperty("unique_id") String uniqueId, List<ObservationPayload> history) {
-    }
-
-    private record ObservationPayload(String ds, Double y) {
-    }
-
-    private record ForecastResponse(List<RemoteResult> results) {
-    }
-
-    private record RemoteResult(
-            @JsonProperty("unique_id") String uniqueId,
-            List<Double> p50,
-            List<Double> p90,
-            String model,
-            String confidence,
-            Backtest backtest
-    ) {
-        private ForecastResult toForecastResult() {
-            return new ForecastResult(
-                    p50 == null ? List.of() : List.copyOf(p50),
-                    p90 == null ? List.of() : List.copyOf(p90),
-                    model,
-                    confidence,
-                    backtest != null && backtest.selectedModel(),
-                    backtest == null ? null : backtest.modelWmape(),
-                    backtest == null ? null : backtest.baselineWmape()
-            );
-        }
-    }
-
-    private record Backtest(
-            @JsonProperty("model_wmape") Double modelWmape,
-            @JsonProperty("baseline_wmape") Double baselineWmape,
-            @JsonProperty("selected_model") boolean selectedModel
     ) {
     }
 }

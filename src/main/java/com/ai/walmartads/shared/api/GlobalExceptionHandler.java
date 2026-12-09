@@ -39,6 +39,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ApiResponse<Void>> handleBadRequest(IllegalArgumentException exception) {
+        log.warn("Bad request: {}", exception.getMessage());
         return ResponseEntity.badRequest().body(ApiResponse.error(exception.getMessage()));
     }
 

@@ -53,7 +53,7 @@ test("domestic inventory status and history are separated from browser connector
   vm.runInContext("renderConnectorStatus()", ctx);
   assert.match(elements["#dataCenterDomesticMcp"].innerHTML, /国内仓库存/);
   assert.match(elements["#dataCenterDomesticMcp"].innerHTML, /data-domestic-mcp-sync="1"/);
-  assert.match(elements["#dataCenterDomesticMcp"].innerHTML, /上次写入<b>954<\/b>/);
+  assert.match(elements["#dataCenterDomesticMcp"].innerHTML, /<dt>上次写入<\/dt><dd>954 SKU<\/dd>/);
   assert.doesNotMatch(elements["#dataCenterDomesticMcp"].innerHTML, /data-connector-sync/);
   assert.doesNotMatch(elements["#connectorWorkspaceList"].innerHTML, /国内仓库存|LINGXING_INVENTORY/);
   assert.doesNotMatch(elements["#connectorWorkspaceList"].innerHTML, /LINGXING_WFS/);
@@ -79,10 +79,11 @@ test("WFS MCP card retains effective snapshot metrics after a sync error", () =>
   vm.runInContext("renderWfsMcpCard()", env);
   assert.match(el.innerHTML, /00:15、06:15、12:15、18:15/);
   assert.match(el.innerHTML, /历史采集快照/);
-  assert.match(el.innerHTML, /<b>2245<\/b>/);
+  assert.match(el.innerHTML, /<dt>SKU 明细<\/dt><dd>2245<\/dd>/);
   assert.match(el.innerHTML, /当前快照仍在使用。分页不完整/);
+  assert.match(el.innerHTML, /role="switch"[^>]*aria-checked="true"/);
   assert.match(el.innerHTML, /data-workspace-sync-now="WFS_SHIPMENTS"[^>]*>立即同步/);
-  assert.doesNotMatch(el.innerHTML, /data-connector-sync/);
+  assert.doesNotMatch(el.innerHTML, /data-connector-sync|执行记录/);
 });
 
 test("manual domestic MCP sync does not request the browser bridge", async () => {

@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ShipmentWorkbookParserTest {
 
@@ -89,5 +90,26 @@ class ShipmentWorkbookParserTest {
                 null,
                 null
         );
+    }
+
+    @Test
+    void doesNotConvertUnknownActiveReceiptDifferenceToZero() throws Exception {
+        Path workbookPath = temp.resolve("bad-shipment.xlsx");
+        try (XSSFWorkbook workbook = new XSSFWorkbook()) {
+            var sheet = workbook.createSheet();
+            var header = sheet.createRow(0);
+            String[] names = {"货件单号", "货件本地状态", "创建时间", "SKU", "申收差异"};
+            for (int index = 0; index < names.length; index++) header.createCell(index).setCellValue(names[index]);
+            var row = sheet.createRow(1);
+            row.createCell(0).setCellValue("OPEN");
+            row.createCell(1).setCellValue("已发货");
+            row.createCell(3).setCellValue("PNK100");
+            row.createCell(4).setCellValue("N/A");
+            try (var output = Files.newOutputStream(workbookPath)) {
+                workbook.write(output);
+            }
+        }
+        assertThatThrownBy(() -> new ShipmentWorkbookParser(new JsonPayloadWriter(new ObjectMapper()))
+                .parse(workbookPath, importFile())).hasMessageContaining("不是有效数量");
     }
 }

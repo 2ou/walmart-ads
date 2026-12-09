@@ -1,7 +1,8 @@
 from argparse import ArgumentParser
-from datetime import timezone, timedelta
+from datetime import datetime, timezone, timedelta
 import gzip
 from html import escape, unescape
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address, ip_network
 import os
@@ -26,13 +27,115 @@ SIZE_FILTERS = {"3xl", "plus-only"}
 def layout(title, content):
     return ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<title>{escape(title)}</title><style>{STYLE}{NAV_STYLE}</style><main>{content}</main></html>')
+            f'<title>{escape(title)}</title><style>{STYLE}{NAV_STYLE}{CHANGE_CSS}</style>'
+            f'<main>{content}</main></html>')
 
 
 def navigation(back, *, placement=""):
     return (f'<nav class="inventory-report-nav {placement}" aria-label="库存报告导航">'
             f'<a href="{escape(back)}"><span aria-hidden="true">←</span> 返回</a>'
             '<a href="/">首页</a></nav>')
+
+
+CHANGE_CSS = '''<style>
+.change-strip{border-top:1px solid var(--line,#dbe4ec);margin-top:8px;padding-top:7px;width:100%}
+.change-primary{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.change-primary.neg{color:#c62828}.change-primary.pos{color:#1a7f45}
+.change-windows{display:flex;flex-wrap:wrap;gap:4px 9px;margin-top:5px;font-size:12px}
+.change-windows a{text-decoration:none}
+.change-primary-link{display:block;margin-top:5px;font-size:13px;font-weight:600;color:var(--accent,#0e6280)}
+.change-primary-link:hover{text-decoration:underline}
+.change-block{margin:18px 0 0;border:1px solid #e3e9f0;border-radius:14px;background:#fff;padding:14px 16px;box-shadow:0 4px 20px rgba(30,50,90,.07)}
+.change-block h2{font-size:17px;margin:0 0 8px;color:#1b2430}
+.change-block .cb-row{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline;padding:6px 0;border-top:1px solid #eef1f5;font-size:13px}
+.change-block .cb-row:first-of-type{border-top:0}
+.change-block .cb-row a{color:#2f6df6;text-decoration:none;font-weight:600}
+.change-block .cb-net{font-variant-numeric:tabular-nums;font-weight:600}
+.change-block .cb-net.neg{color:#c62828}.change-block .cb-net.pos{color:#1a7f45}
+.change-block .cb-meta{color:#5b6b7f}
+</style>'''
+
+
+def change_summary(value):
+    if not value:
+        return None
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
+
+
+def change_index(cursor):
+    """Return {brand_slug: [row,...]} for kind='change', primary first then newest."""
+    cursor.execute("SELECT brand_slug,filename,title,summary,updated_at "
+                   "FROM report_pages WHERE kind='change'")
+    index = {}
+    for slug, filename, title, summary, updated in cursor.fetchall():
+        index.setdefault(slug, []).append({
+            "filename": filename, "title": unescape(title or filename),
+            "summary": change_summary(summary), "updated": updated,
+        })
+    for rows in index.values():
+        rows.sort(key=lambda row: (bool((row["summary"] or {}).get("primary")),
+                                   row["updated"] or datetime.min), reverse=True)
+    return index
+
+
+def delta_text(summary):
+    if not summary:
+        return "—"
+    net, pct = summary.get("net"), summary.get("pct")
+    if net is None or pct is None:
+        return "—"
+    sign = "+" if net > 0 else ""
+    return f"{sign}{net:,} / {sign}{pct:.1f}%"
+
+
+def change_direction(summary):
+    net = (summary or {}).get("net", 0) or 0
+    return "neg" if net < 0 else "pos" if net > 0 else ""
+
+
+def change_window(summary):
+    if not summary:
+        return "变化"
+    return f"{summary.get('baseDate','?')}→{summary.get('endDate','?')}"
+
+
+def change_strip(rows):
+    """Homepage card strip: one primary line + all report links."""
+    if not rows:
+        return ""
+    primary = rows[0]
+    links = "".join(
+        f'<a href="/changes/{quote(row["filename"])}">{escape(change_window(row["summary"]))}</a>'
+        for row in rows)
+    return ('<div class="change-strip">'
+            f'<div class="change-primary {change_direction(primary["summary"])}">'
+            f'{escape(delta_text(primary["summary"]))}</div>'
+            f'<div class="change-windows">{links}</div></div>')
+
+
+def change_block(cursor, slug):
+    """Brand page block: every change report, primary first."""
+    rows = change_index(cursor).get(slug, [])
+    if not rows:
+        return ""
+    lines = []
+    for row in rows:
+        summary = row["summary"] or {}
+        time = (row["updated"].replace(tzinfo=timezone.utc).astimezone(CHINA).strftime("%m-%d %H:%M")
+                if row["updated"] else "")
+        lines.append(
+            f'<div class="cb-row"><a href="/changes/{quote(row["filename"])}">'
+            f'{escape(change_window(summary))}</a>'
+            f'<span class="cb-net {change_direction(summary)}">{escape(delta_text(summary))}</span>'
+            f'<span class="cb-meta">跌/涨 {summary.get("down","—")}/{summary.get("up","—")}'
+            f' · 新转缺货 {summary.get("newOutOfStock","—")} · 更新 {time}</span></div>')
+    return ('<section class="change-block"><h2>库存变化（orderLimit 口径）</h2>'
+            + "".join(lines) + '</section>')
 
 
 def category_return(back, referrer, *alternate_paths):
@@ -61,17 +164,22 @@ def dashboard(cursor):
     brands = cursor.fetchall()
     cursor.execute("SELECT 1 FROM report_pages WHERE brand_slug='fantaslook' AND kind='edition' LIMIT 1")
     has_edition = bool(cursor.fetchone())
+    changes = change_index(cursor)
     cards = []
     for slug, name, updated, count in brands:
         time = updated.replace(tzinfo=timezone.utc).astimezone(CHINA).strftime("%m-%d %H:%M")
+        strip = change_strip(changes.get(slug, []))
         if slug == "fantaslook" and has_edition:
             cards.append(f'<div class="card has-edition">'
                          f'<a class="card-title" href="/{quote(name)}/"><strong>{escape(name)}</strong></a>'
                          f'<small>{count:,} 个商品详情 · 报告更新 {time}</small>'
-                         f'<a class="edition-link" href="/Fantaslook/plus-size.html">大码专属报告 →</a></div>')
+                         f'<a class="edition-link" href="/Fantaslook/plus-size.html">大码专属报告 →</a>'
+                         f'{strip}</div>')
         else:
-            cards.append(f'<a class="card" href="/{quote(name)}/"><strong>{escape(name)}</strong>'
-                         f'<small>{count:,} 个商品详情 · 报告更新 {time}</small></a>')
+            cards.append(f'<div class="card">'
+                         f'<a class="card-title" href="/{quote(name)}/"><strong>{escape(name)}</strong></a>'
+                         f'<small>{count:,} 个商品详情 · 报告更新 {time}</small>'
+                         f'{strip}</div>')
     total = sum(row[3] for row in brands)
     cursor.execute("SELECT filename,title,updated_at FROM report_pages WHERE kind='keyword' ORDER BY updated_at DESC")
     keywords = cursor.fetchall()
@@ -101,6 +209,24 @@ def keyword_list(cursor):
                   '<div class="results">' + "".join(links) + '</div>')
 
 
+def change_list(cursor):
+    cursor.execute("SELECT b.name,p.filename,p.title,p.summary,p.updated_at "
+                   "FROM report_pages p JOIN brands b ON b.slug=p.brand_slug "
+                   "WHERE p.kind='change' ORDER BY b.name,p.updated_at DESC")
+    rows = cursor.fetchall()
+    links = []
+    for name, filename, title, summary, updated in rows:
+        time = updated.replace(tzinfo=timezone.utc).astimezone(CHINA).strftime("%m-%d %H:%M")
+        info = change_summary(summary) or {}
+        links.append(f'<a class="result" href="/changes/{quote(filename)}">'
+                     f'<strong>{escape(name)} · {escape(change_window(info))}</strong>'
+                     f'<small class="cb-net {change_direction(info)}">{escape(delta_text(info))}</small>'
+                     f'<small>更新 {time}</small></a>')
+    return layout("库存变化", navigation("/") + '<header><h1>库存变化</h1>'
+                  f'<p class="meta">{len(rows)} 份变化报告 · orderLimit 口径（下单上限，非后台库存/订单/销量）</p></header>'
+                  '<div class="results">' + "".join(links) + '</div>')
+
+
 def single_list(cursor):
     cursor.execute("SELECT filename,title FROM report_pages WHERE brand_slug='items' AND kind='item' ORDER BY title")
     rows = cursor.fetchall()
@@ -123,10 +249,14 @@ def report(cursor, slug, name, back):
         return 404, b"Report not found", None
     kind, payload = stored
     html = gzip.decompress(payload)
-    placement = "inventory-report-nav--item" if kind == "item" else "inventory-report-nav--brand"
-    controls = f'<style>{NAV_STYLE}</style>{navigation(back, placement=placement)}'.encode("utf-8")
+    placement = "inventory-report-nav--item" if kind in {"item", "change"} else "inventory-report-nav--brand"
+    controls = f'<style>{NAV_STYLE}{CHANGE_CSS}</style>{navigation(back, placement=placement)}'.encode("utf-8")
     if kind in {"brand", "edition"} and b'<!-- inventory-size-filters:start -->' not in html:
         controls += CATEGORY_CONTROLS
+    if kind == "brand":
+        block = change_block(cursor, slug)
+        if block:
+            controls += block.encode("utf-8")
     opening = re.search(rb"<body\b[^>]*>", html, re.IGNORECASE)
     start = opening.end() if opening else 0
     return 200, html[:start] + controls + html[start:], None
@@ -155,6 +285,15 @@ def route(cursor, url, referrer=""):
         if parts[1] == "":
             return 200, keyword_list(cursor).encode("utf-8"), None
         return report(cursor, slug, parts[1], "/keywords/")
+    if slug == "changes":
+        if len(parts) == 1:
+            return 308, b"", "/changes/"
+        if parts[1] == "":
+            return 200, change_list(cursor).encode("utf-8"), None
+        cursor.execute("SELECT brand_slug FROM report_pages WHERE filename=%s AND kind='change'", (parts[1],))
+        match = cursor.fetchone()
+        back = "/" + quote(match[0]) + "/" if match else "/changes/"
+        return report(cursor, match[0] if match else slug, parts[1], back)
     if slug == "plussizepajamas":
         return 308, b"", "/keywords/"
     if slug == "fantaslook" and parts[1:] == ["plus-size.html"]:

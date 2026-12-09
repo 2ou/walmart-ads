@@ -44,7 +44,7 @@ export interface WfsDeleteResult {
 
 export type WfsBatchView = ImportBatchRecord;
 
-export type WfsViewKind = 'settlement' | 'storage';
+export type WfsViewKind = 'settlement' | 'storage' | 'fee-diagnosis';
 
 export interface WfsDrawerState {
   open: boolean;
@@ -70,6 +70,7 @@ const wfsLoadHandlers: Partial<Record<WfsViewKind, WfsLoadHandler>> = {};
 const pendingWfsLoads: Record<WfsViewKind, boolean> = {
   settlement: false,
   storage: false,
+  'fee-diagnosis': false,
 };
 
 export function registerWfsLoader(kind: WfsViewKind, handler: WfsLoadHandler): () => void {

@@ -260,6 +260,26 @@ public class ReturnOrderRecord extends com.ai.walmartads.workspace.WorkspaceOwne
         return requestAt;
     }
 
+    public String getBusinessKey() {
+        return businessKey;
+    }
+
+    public String getParentSku() {
+        return parentSku;
+    }
+
+    public BigDecimal getQuantity() {
+        return quantity;
+    }
+
+    public String getCurrentStatus() {
+        return currentStatus;
+    }
+
+    public BigDecimal getTotalRefundAmount() {
+        return totalRefundAmount;
+    }
+
     private static String required(Map<String, String> values, String name) {
         String value = values.get(name);
         if (value == null || value.isBlank()) {

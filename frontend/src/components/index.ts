@@ -49,6 +49,11 @@ export type { SyncStatusBannerProps, SyncBannerTone } from './SyncStatusBanner';
 export { AppleSegmentedTabs } from './AppleSegmentedTabs';
 export type { AppleSegmentedTabsProps, AppleSegmentedOption } from './AppleSegmentedTabs';
 
+/** Shared macOS calendar, month, date and time field. */
+export { AppleDatePicker } from './AppleDatePicker';
+export type { AppleDatePickerMode, AppleDatePickerProps } from './AppleDatePicker';
+export { ApplePeriodSelect } from './ApplePeriodSelect';
+
 /** Re-exported HeroUI Apple-style UI primitives for consistent usage across Workbench views. */
 export {
   Button as HeroButton,

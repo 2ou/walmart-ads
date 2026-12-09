@@ -13,11 +13,15 @@ import org.springframework.util.StringUtils;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -46,6 +50,10 @@ public class WorkspaceOwnershipService {
         long workspaceId = WorkspaceContext.requireId();
         String configured = jdbc.queryForObject(
                 "select sku_prefixes from wm_ads_workspace where id=?", String.class, workspaceId);
+        return parsePrefixes(configured);
+    }
+
+    private static List<String> parsePrefixes(String configured) {
         if (!StringUtils.hasText(configured)) return List.of();
         return Arrays.stream(configured.split(","))
                 .map(String::trim)
@@ -71,15 +79,59 @@ public class WorkspaceOwnershipService {
         };
     }
 
-    public boolean belongsToCurrent(String... identifiers) {
-        List<String> prefixes = currentPrefixes();
-        if (prefixes.isEmpty()) return true;
-        List<String> values = Arrays.stream(identifiers == null ? new String[0] : identifiers)
-                .filter(StringUtils::hasText)
-                .map(value -> value.trim().toUpperCase(Locale.ROOT))
-                .toList();
-        return !values.isEmpty() && values.stream().allMatch(value ->
-                prefixes.stream().anyMatch(value::startsWith));
+    /** Load ownership rules once for the entire supply-chain snapshot, not once per row. */
+    public OwnershipScope supplyScope() {
+        WorkspacePrincipal current = WorkspaceContext.requirePrincipal();
+        List<WorkspaceAliases> others = jdbc.query("""
+                select username, store_name, store_abbreviation, store_id, sku_prefixes
+                  from wm_ads_workspace where id<>? and status='ACTIVE'
+                """, (rs, rowNum) -> new WorkspaceAliases(
+                accounts(rs.getString("username"), rs.getString("store_name"),
+                        rs.getString("store_abbreviation"), rs.getString("store_id")),
+                parsePrefixes(rs.getString("sku_prefixes"))), current.workspaceId());
+        return new OwnershipScope(currentPrefixes(),
+                others.stream().flatMap(row -> row.prefixes().stream()).distinct().toList(),
+                accounts(current.username(), current.storeName(), current.storeAbbreviation(), current.storeId()),
+                others.stream().flatMap(row -> row.accounts().stream()).collect(Collectors.toUnmodifiableSet()));
+    }
+
+    public enum Ownership { CURRENT, OTHER_WORKSPACE, UNRESOLVED }
+
+    public record OwnershipScope(List<String> ownPrefixes, List<String> otherPrefixes,
+                                 Set<String> ownAccounts, Set<String> otherAccounts) {
+        public Ownership sku(String... identifiers) {
+            List<String> values = Arrays.stream(identifiers).filter(StringUtils::hasText)
+                    .map(value -> value.trim().toUpperCase(Locale.ROOT)).toList();
+            if (values.stream().anyMatch(value -> otherPrefixes.stream()
+                    .anyMatch(other -> value.startsWith(other)
+                            && ownPrefixes.stream().noneMatch(own -> value.startsWith(own) && own.length() >= other.length())))) {
+                return Ownership.OTHER_WORKSPACE;
+            }
+            return !values.isEmpty() && values.stream().allMatch(value -> ownPrefixes.stream().anyMatch(value::startsWith))
+                    ? Ownership.CURRENT : Ownership.UNRESOLVED;
+        }
+
+        public Ownership account(String value) {
+            String account = normalizeAccount(value);
+            if (account.isEmpty()) return Ownership.UNRESOLVED;
+            if (ownAccounts.contains(account)) return Ownership.CURRENT;
+            if (otherAccounts.contains(account)) return Ownership.OTHER_WORKSPACE;
+            // Preserve matching for established logistics account aliases.
+            return ownAccounts.stream().anyMatch(own -> own.length() >= 4
+                    && (account.contains(own) || (account.length() >= 4 && own.contains(account))))
+                    ? Ownership.CURRENT : Ownership.UNRESOLVED;
+        }
+    }
+
+    private record WorkspaceAliases(Set<String> accounts, List<String> prefixes) {}
+
+    private static Set<String> accounts(String... values) {
+        return Arrays.stream(values).map(WorkspaceOwnershipService::normalizeAccount)
+                .filter(value -> !value.isEmpty()).collect(Collectors.toUnmodifiableSet());
+    }
+
+    private static String normalizeAccount(String value) {
+        return value == null ? "" : value.trim().toUpperCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
     }
 
     /** Rejects a workbook and stores only database audit metadata when it contains another prefix. */
@@ -109,26 +161,31 @@ public class WorkspaceOwnershipService {
                 .toList();
         if (mismatches.isEmpty()) return;
         String reason = "SKU/款号前缀与当前工作区不匹配；允许前缀：" + String.join(", ", prefixes);
-        record(source.name(), originalFilename, mismatches, reason, null, null);
+        record(source.name(), originalFilename, mismatches, reason,
+                "upload:" + originalFilename + "\n" + String.join("\n", mismatches.stream().sorted().toList()));
         throw new IllegalArgumentException(reason + "。已记录待归属审计，未保存原文件，未写入业务数据");
     }
 
-    public void quarantineRecord(String sourceType, String sourceKey, String rawPayload, String... identifiers) {
-        List<String> values = Arrays.stream(identifiers == null ? new String[0] : identifiers)
+    public void auditUnresolved(String sourceType, String sourceKey, String... identifiers) {
+        List<String> values = Arrays.stream(identifiers)
                 .filter(StringUtils::hasText).limit(MAX_IDENTIFIERS).toList();
-        record(sourceType, sourceKey, values, "SKU/款号前缀与当前工作区不匹配", null, rawPayload);
+        String stableKey = StringUtils.hasText(sourceKey) ? "source:" + sourceKey.trim()
+                : "identifiers:" + String.join("\n", values.stream().sorted().toList());
+        record(sourceType, sourceKey, values, "无法确定当前工作区归属，已排除业务入库", stableKey);
     }
 
     public List<UnassignedView> currentPending() {
         return jdbc.query("""
-                select id, source_type, source_key, identifiers, reason, status, created_at
-                  from wm_ads_workspace_unassigned_record
+                select id, source_type, source_key, identifiers, reason, status, created_at,
+                       coalesce(last_seen_at, created_at) as effective_seen_at, seen_count
+                  from wm_ads_workspace_unassigned_record a
                  where workspace_id=? and status='PENDING'
-                 order by created_at desc limit 100
+                 order by a.last_seen_at desc, a.created_at desc, a.id desc limit 100
                 """, (rs, rowNum) -> new UnassignedView(
                 rs.getLong("id"), rs.getString("source_type"), rs.getString("source_key"),
                 rs.getString("identifiers"), rs.getString("reason"), rs.getString("status"),
-                rs.getTimestamp("created_at").toLocalDateTime()), WorkspaceContext.requireId());
+                rs.getTimestamp("created_at").toLocalDateTime(),
+                rs.getTimestamp("effective_seen_at").toLocalDateTime(), rs.getLong("seen_count")), WorkspaceContext.requireId());
     }
 
     private Set<String> workbookIdentifiers(InputStream input) throws IOException {
@@ -179,15 +236,22 @@ public class WorkspaceOwnershipService {
         return OWNERSHIP_HEADERS.contains(normalized);
     }
 
-    private void record(String sourceType, String sourceKey, List<String> identifiers, String reason,
-                        String quarantinedPath, String rawPayload) {
+    private void record(String sourceType, String sourceKey, List<String> identifiers, String reason, String stableKey) {
         jdbc.update("""
                 insert into wm_ads_workspace_unassigned_record
-                    (workspace_id, source_type, source_key, identifiers, reason, quarantined_path, raw_payload)
-                values (?, ?, ?, ?, ?, ?, ?)
+                    (workspace_id, source_type, source_key, identifiers, reason, dedupe_key, last_seen_at)
+                values (?, ?, ?, ?, ?, ?, now(6))
+                on duplicate key update last_seen_at=now(6), seen_count=seen_count+1
                 """, WorkspaceContext.requireId(), sourceType, truncate(sourceKey, 500),
-                truncate(String.join(", ", identifiers), 2000), truncate(reason, 1000),
-                truncate(quarantinedPath, 1000), rawPayload);
+                truncate(String.join(", ", identifiers), 2000), truncate(reason, 1000), digest(stableKey));
+    }
+
+    private static String digest(String key) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 unavailable", exception);
+        }
     }
 
     private static String truncate(String value, int max) {
@@ -195,6 +259,7 @@ public class WorkspaceOwnershipService {
     }
 
     public record UnassignedView(long id, String sourceType, String sourceKey, String identifiers,
-                                 String reason, String status, LocalDateTime createdAt) {
+                                 String reason, String status, LocalDateTime createdAt,
+                                 LocalDateTime lastSeenAt, long seenCount) {
     }
 }

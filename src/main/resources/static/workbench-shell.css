@@ -143,24 +143,10 @@
   background: var(--shell-paper);
 }
 
-.app-shell .sidebar-bottom .source-card {
-  padding: 9px 10px;
-  border: 0;
-  background: transparent;
-  transform: none;
-  box-shadow: none;
-}
-
-.app-shell .source-state { gap: 7px; font-size: 12px; }
-.app-shell .source-dot { width: 6px; height: 6px; box-shadow: none; }
-.app-shell .source-time { margin: 4px 0 0 13px; color: var(--shell-muted); font-size: 11px; }
-.app-shell .source-time:empty { display: none; }
-
 .app-shell .safe-mode {
   min-height: 32px;
   padding: 4px 10px;
   border: 0;
-  border-top: 1px solid var(--shell-line);
   border-radius: 0;
   background: transparent;
   color: var(--shell-muted);
@@ -223,7 +209,41 @@
   overflow: visible;
 }
 
-.app-shell .topbar .top-actions { gap: 12px; }
+.app-shell .topbar .top-actions { gap: 12px; margin-inline-start: auto; }
+
+.app-shell .topbar-sales-date {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 144px;
+  min-block-size: 41px;
+  padding: 5px 10px;
+  border: 1px solid var(--shell-line);
+  border-radius: 10px;
+  background: var(--shell-surface);
+  color: var(--shell-muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.app-shell .topbar-sales-date svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  color: var(--shell-accent-ink);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.app-shell .topbar-sales-date-copy { display: grid; gap: 1px; }
+.app-shell .topbar-sales-date strong {
+  color: var(--shell-ink);
+  font-size: 12px;
+  font-weight: 670;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 .app-shell .topbar :is(.reminder-bell, .workspace-chip, .menu-button),
 .app-shell .sidebar-close {
@@ -325,15 +345,22 @@
 .app-shell .sidebar-scroll button:focus-visible { outline-offset: -2px; }
 body.agent-view-active .app-shell > .main > .topbar {
   min-height: 64px;
-  height: 64px;
-  padding-block: 0;
+  height: auto;
+  padding-block: 6px;
 }
 
 body.agent-view-active .app-shell .topbar .top-actions { display: none; }
 body.agent-view-active .app-shell > .main > .content { max-width: none; padding: 14px 16px 16px; }
 
 @media (max-width: 1220px) {
-  .app-shell > .main > .topbar { flex-wrap: wrap; column-gap: 20px; row-gap: 8px; }
+  .app-shell > .main > .topbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+    row-gap: 8px;
+  }
+  .app-shell .topbar-sales-date { grid-area: 1 / 2; }
+  .app-shell .topbar .top-actions { grid-column: 1 / -1; justify-content: flex-end; }
   .app-shell .custom-period-popover { inset-inline: 0 auto; }
 }
 
@@ -356,7 +383,9 @@ body.agent-view-active .app-shell > .main > .content { max-width: none; padding:
 @media (max-width: 640px) {
   .app-shell { --shell-gutter: 14px; }
   .app-shell > .main > .topbar { min-height: 0; row-gap: 9px; padding-block: 9px; }
-  .app-shell .topbar .top-actions { width: 100%; flex-wrap: wrap; gap: 8px; }
+  .app-shell .topbar .top-actions { width: 100%; flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
+  .app-shell .topbar-sales-date { min-inline-size: 0; padding-inline: 8px; }
+  .app-shell .topbar-sales-date svg { display: none; }
   .app-shell .topbar-tools { width: 100%; }
   .app-shell .topbar .workspace-chip { margin-inline-start: auto; }
   .app-shell .topbar :is(.reminder-bell, .workspace-chip) { min-height: 44px; }

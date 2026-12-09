@@ -3,8 +3,6 @@ import {
   Alert,
   ConfigProvider,
   Empty,
-  Progress,
-  Space,
   Table,
 } from 'antd';
 import type { TableProps } from 'antd';
@@ -12,18 +10,9 @@ import { ReloadOutlined } from '@ant-design/icons';
 import zhCN from 'antd/locale/zh_CN';
 import {
   HeroButton,
-  HeroCard,
-  HeroCardBody,
-  HeroCardHeader,
-  HeroChip,
   HeroSpinner,
-  HeroTooltip,
-  MetricCardGrid,
-  PageHeaderCard,
   SkuLinkTag,
-  SyncStatusBanner,
 } from '../../components';
-import type { MetricCardItem } from '../../components';
 import { workbenchBridge } from '../../bridge/workbenchBridge';
 import { WORKBENCH_COLORS, getWorkbenchTheme } from '../../theme/workbenchTheme';
 
@@ -65,6 +54,7 @@ interface RecentDailyResponse {
 interface StyleSalesResponse {
   days: number;
   grandTotal: number;
+  catalogStyleCount?: number;
   dates: string[];
   series: Record<string, number[]>;
   ranking: Array<{
@@ -111,6 +101,14 @@ interface PivotTableRow {
   [styleKey: string]: string | number;
 }
 
+interface KpiItem {
+  key: string;
+  label: string;
+  value: string;
+  note: string;
+  tone?: 'default' | 'accent' | 'green' | 'amber';
+}
+
 function numVal(v: unknown): number {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
@@ -147,49 +145,81 @@ function shortDate(iso: string): string {
 }
 
 function weekdayCN(dateStr: string): string {
-  const d = new Date(dateStr);
-  if (Number.isNaN(d.getTime())) return '';
+  const parts = String(dateStr || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return '';
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
   return `周${'日一二三四五六'.charAt(d.getDay())}`;
 }
 
-function placeholderSvgUrl(code: string): string {
-  const clean = (code.match(/\d+$/)?.[0] || code.replace(/[^A-Za-z0-9]/g, '') || 'SKU').slice(0, 8);
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">` +
-    `<rect width="100" height="100" rx="8" fill="#f4f1ea"/>` +
-    `<text x="50" y="56" font-family="system-ui,sans-serif" font-size="18" font-weight="700" fill="#8a8576" text-anchor="middle">${clean}</text>` +
-    `</svg>`;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+function shortStyleBadge(code: string): string {
+  const digits = code.match(/\d+$/)?.[0];
+  if (digits) return digits.slice(-3);
+  return code.slice(0, 3).toUpperCase();
 }
 
 const StyleThumb: React.FC<{ url?: string | null; code: string; size?: number }> = ({
   url,
   code,
-  size = 30,
+  size = 32,
 }) => {
-  const [src, setSrc] = useState<string>(() => (url || '').trim() || placeholderSvgUrl(code));
+  const trimmed = (url || '').trim();
+  const [failed, setFailed] = useState(false);
+
   useEffect(() => {
-    setSrc((url || '').trim() || placeholderSvgUrl(code));
-  }, [url, code]);
+    setFailed(false);
+  }, [trimmed, code]);
+
+  if (!trimmed || failed) {
+    return (
+      <span
+        className="rs-thumb-fallback"
+        style={{ width: size, height: size }}
+        aria-hidden="true"
+      >
+        {shortStyleBadge(code)}
+      </span>
+    );
+  }
+
   return (
     <img
-      src={src}
+      src={trimmed}
       alt={code}
       width={size}
       height={size}
       loading="lazy"
-      onError={() => setSrc(placeholderSvgUrl(code))}
-      style={{
-        width: size,
-        height: size,
-        borderRadius: 6,
-        objectFit: 'cover',
-        border: '1px solid rgba(16, 32, 58, 0.08)',
-        flexShrink: 0,
-      }}
+      onError={() => setFailed(true)}
+      className="rs-thumb-img"
+      style={{ width: size, height: size }}
     />
   );
 };
+
+const AppleKpiRow: React.FC<{ items: KpiItem[]; columns: 4 | 5 | 6; loading?: boolean }> = ({
+  items,
+  columns,
+  loading = false,
+}) => (
+  <div className={`rs-kpi-grid rs-kpi-cols-${columns}`}>
+    {items.map((item) => (
+      <div
+        key={item.key}
+        className={`rs-kpi-card${item.tone && item.tone !== 'default' ? ` is-${item.tone}` : ''}`}
+      >
+        <div className="rs-kpi-label">
+          <span>{item.label}</span>
+          {item.tone === 'accent' ? <i className="rs-kpi-dot is-blue" aria-hidden="true" /> : null}
+          {item.tone === 'green' ? <i className="rs-kpi-dot is-green" aria-hidden="true" /> : null}
+          {item.tone === 'amber' ? <i className="rs-kpi-dot is-amber" aria-hidden="true" /> : null}
+        </div>
+        <div className={`rs-kpi-value${loading ? ' is-loading' : ''}`}>
+          {loading ? '—' : item.value}
+        </div>
+        <div className="rs-kpi-note">{item.note}</div>
+      </div>
+    ))}
+  </div>
+);
 
 let recentLoadHandler: (() => void) | null = null;
 let pendingRecentLoad = false;
@@ -211,14 +241,23 @@ export const RecentSalesView: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hoverTrendIdx, setHoverTrendIdx] = useState<number | null>(null);
+  const [hoverPos, setHoverPos] = useState<{ x: number; y: number; stageW: number; stageH: number } | null>(null);
+  const [visibleSeries, setVisibleSeries] = useState({
+    revenue: true,
+    spend: true,
+    units: true,
+  });
+  const [adTableFilter, setAdTableFilter] = useState<'active' | 'all'>('active');
 
   const requestIdRef = useRef(0);
+  const chartStageRef = useRef<HTMLDivElement | null>(null);
 
   const loadData = useCallback(async () => {
     const reqId = ++requestIdRef.current;
     setLoading(true);
     setError(null);
     setHoverTrendIdx(null);
+    setHoverPos(null);
     try {
       const query = workbenchBridge.getAnalysisQuery();
       const [dData, sData, aData, aLatest] = await Promise.all([
@@ -255,65 +294,158 @@ export const RecentSalesView: React.FC = () => {
     };
   }, [loadData]);
 
-  const overviewMetrics: MetricCardItem[] = useMemo(() => {
+  const overviewMetrics: KpiItem[] = useMemo(() => {
     const s = dailyData?.summary;
-    const isLoad = loading && !dailyData;
+    const spendRatio = s && s.totalRevenue > 0 ? s.totalSpend / s.totalRevenue : 0;
+    const adOrderShare = s && s.totalOrders > 0 ? s.totalAdOrders / s.totalOrders : 0;
     return [
-      { key: 'units', label: '总销量', value: s ? `${intText(s.totalOrders)} 件` : '—', note: '窗口累计', loading: isLoad },
-      { key: 'revenue', label: '总销售额', value: s ? moneyText(s.totalRevenue) : '—', note: '窗口累计', loading: isLoad },
-      { key: 'revenuePerUnit', label: '件均销售额', value: s ? moneyText(s.avgOrderValue) : '—', note: '销售额 / 销量', loading: isLoad },
-      { key: 'imp', label: '曝光量', value: s ? intText(s.totalImpressions) : '—', note: '窗口累计', loading: isLoad },
-      { key: 'clicks', label: '点击量', value: s ? intText(s.totalClicks) : '—', note: '窗口累计', loading: isLoad },
-      { key: 'spend', label: '广告费', value: s ? moneyText(s.totalSpend) : '—', note: s ? `CPC ${moneyText(s.cpc)}` : '窗口累计', accent: true, loading: isLoad },
-      { key: 'adOrders', label: '广告归因订单', value: s ? `${intText(s.totalAdOrders)} 单` : '—', note: '窗口累计', loading: isLoad },
-      { key: 'ctr', label: 'CTR', value: s ? pctText(s.ctr, 2) : '—', note: '点击 / 曝光', loading: isLoad },
-      { key: 'cpc', label: 'CPC', value: s ? moneyText(s.cpc) : '—', note: '广告费 / 点击', accent: true, loading: isLoad },
-      { key: 'cvr', label: '广告转化率', value: s ? pctText(s.conversionRate, 2) : '—', note: '归因订单 / 点击', loading: isLoad },
+      { key: 'units', label: '总销量', value: s ? `${intText(s.totalOrders)} 件` : '—', note: '窗口累计销量', tone: 'green' },
+      { key: 'revenue', label: '总销售额', value: s ? moneyText(s.totalRevenue) : '—', note: '窗口累计 GMV', tone: 'accent' },
+      { key: 'revenuePerUnit', label: '件均销售额', value: s ? moneyText(s.avgOrderValue) : '—', note: '销售额 / 销量' },
+      { key: 'imp', label: '曝光量', value: s ? intText(s.totalImpressions) : '—', note: '广告总曝光' },
+      { key: 'clicks', label: '点击量', value: s ? intText(s.totalClicks) : '—', note: '广告总点击' },
+      {
+        key: 'spend',
+        label: '广告费',
+        value: s ? moneyText(s.totalSpend) : '—',
+        note: s ? `费销比 ${pctText(spendRatio, 1)} · CPC ${moneyText(s.cpc)}` : '窗口累计',
+        tone: 'amber',
+      },
+      {
+        key: 'adOrders',
+        label: '广告归因订单',
+        value: s ? `${intText(s.totalAdOrders)} 单` : '—',
+        note: s ? `占总销量 ${pctText(adOrderShare, 1)}` : '窗口累计',
+      },
+      { key: 'ctr', label: 'CTR', value: s ? pctText(s.ctr, 2) : '—', note: '点击 / 曝光' },
+      { key: 'cpc', label: 'CPC', value: s ? moneyText(s.cpc) : '—', note: '广告费 / 点击' },
+      { key: 'cvr', label: '广告转化率', value: s ? pctText(s.conversionRate, 2) : '—', note: '归因订单 / 点击' },
     ];
-  }, [dailyData, loading]);
+  }, [dailyData]);
 
-  const dailyColumns: TableProps<DailyRow>['columns'] = [
-    { title: '星期', key: 'weekday', width: 70, render: (_, r) => weekdayCN(r.date) },
-    { title: '日期', key: 'date', width: 85, render: (_, r) => <span className="wb-mono">{shortDate(r.date)}</span> },
-    { title: '销量（件）', dataIndex: 'orders', align: 'right', width: 95, render: (v) => <span className="wb-num">{intText(v)}</span> },
-    { title: '销售额(USD)', dataIndex: 'revenue', align: 'right', width: 110, render: (v) => <span className="wb-num">{moneyText(v)}</span> },
-    { title: '件均销售额', dataIndex: 'avgOrderValue', align: 'right', width: 95, render: (v) => <span className="wb-num">{moneyText(v)}</span> },
-    { title: '曝光量', dataIndex: 'impressions', align: 'right', width: 95, render: (v) => <span className="wb-num">{intText(v)}</span> },
-    { title: '点击量', dataIndex: 'clicks', align: 'right', width: 80, render: (v) => <span className="wb-num">{intText(v)}</span> },
-    { title: '广告费(USD)', dataIndex: 'spend', align: 'right', width: 105, render: (v) => <span className="wb-num">{moneyText(v)}</span> },
-    { title: '广告归因订单', dataIndex: 'adOrders', align: 'right', width: 105, render: (v) => <span className="wb-num">{intText(v)}</span> },
-    { title: 'CTR', dataIndex: 'ctr', align: 'right', width: 75, render: (v) => <span className="wb-num">{pctText(v, 2)}</span> },
-    { title: 'CPC(USD)', dataIndex: 'cpc', align: 'right', width: 85, render: (v) => <span className="wb-num">{moneyText(v)}</span> },
-    { title: '广告转化率', dataIndex: 'conversionRate', align: 'right', width: 95, render: (v) => <span className="wb-num">{pctText(v, 2)}</span> },
-    {
-      title: '件均广告费',
-      key: 'spendPerUnit',
-      align: 'right',
-      width: 95,
-      render: (_, r) => (
-        <span className="wb-num">{numVal(r.orders) > 0 ? moneyText(numVal(r.spend) / numVal(r.orders)) : '—'}</span>
-      ),
-    },
-    {
-      title: '广告费 / 归因订单',
-      key: 'spendPerAdOrder',
-      align: 'right',
-      width: 115,
-      render: (_, r) => (
-        <span className="wb-num">{numVal(r.adOrders) > 0 ? moneyText(numVal(r.spend) / numVal(r.adOrders)) : '—'}</span>
-      ),
-    },
-  ];
+  const dailyColumns: TableProps<DailyRow>['columns'] = useMemo(
+    () => [
+      {
+        title: '日期',
+        key: 'date',
+        width: 112,
+        fixed: 'left',
+        render: (_, r) => (
+          <span className="rs-date-cell">
+            <strong className="wb-mono">{shortDate(r.date)}</strong>
+            <span className="rs-weekday-tag">{weekdayCN(r.date)}</span>
+          </span>
+        ),
+      },
+      {
+        title: '销量(件)',
+        dataIndex: 'orders',
+        align: 'right',
+        width: 78,
+        render: (v) => <strong className="wb-num">{intText(v)}</strong>,
+      },
+      {
+        title: '销售额',
+        dataIndex: 'revenue',
+        align: 'right',
+        width: 96,
+        render: (v) => <span className="wb-num">{moneyText(v)}</span>,
+      },
+      {
+        title: '件均价',
+        dataIndex: 'avgOrderValue',
+        align: 'right',
+        width: 78,
+        render: (v) => <span className="wb-num">{moneyText(v)}</span>,
+      },
+      {
+        title: '曝光量',
+        dataIndex: 'impressions',
+        align: 'right',
+        width: 88,
+        render: (v) => <span className="wb-num">{intText(v)}</span>,
+      },
+      {
+        title: '点击量',
+        dataIndex: 'clicks',
+        align: 'right',
+        width: 68,
+        render: (v) => <span className="wb-num">{intText(v)}</span>,
+      },
+      {
+        title: '广告费',
+        dataIndex: 'spend',
+        align: 'right',
+        width: 84,
+        render: (v) => <span className="wb-num">{moneyText(v)}</span>,
+      },
+      {
+        title: '归因订单',
+        dataIndex: 'adOrders',
+        align: 'right',
+        width: 78,
+        render: (v) => <span className="wb-num">{intText(v)}</span>,
+      },
+      {
+        title: 'CTR',
+        dataIndex: 'ctr',
+        align: 'right',
+        width: 68,
+        render: (v) => <span className="wb-num">{pctText(v, 2)}</span>,
+      },
+      {
+        title: 'CPC',
+        dataIndex: 'cpc',
+        align: 'right',
+        width: 68,
+        render: (v) => <span className="wb-num">{moneyText(v)}</span>,
+      },
+      {
+        title: '转化率',
+        dataIndex: 'conversionRate',
+        align: 'right',
+        width: 74,
+        render: (v) => <span className="wb-num">{pctText(v, 2)}</span>,
+      },
+      {
+        title: '件均广费',
+        key: 'spendPerUnit',
+        align: 'right',
+        width: 78,
+        render: (_, r) => (
+          <span className="wb-num">{numVal(r.orders) > 0 ? moneyText(numVal(r.spend) / numVal(r.orders)) : '—'}</span>
+        ),
+      },
+      {
+        title: '广费/归因单',
+        key: 'spendPerAdOrder',
+        align: 'right',
+        width: 92,
+        render: (_, r) => (
+          <span className="wb-num">
+            {numVal(r.adOrders) > 0 ? moneyText(numVal(r.spend) / numVal(r.adOrders)) : '—'}
+          </span>
+        ),
+      },
+    ],
+    [],
+  );
 
   const pivotModel = useMemo(() => {
     if (!styleSales?.dates?.length || !styleSales.series) {
-      return { orderedStyles: [] as string[], rows: [] as PivotTableRow[], colTotals: {} as Record<string, number>, grandTotal: 0 };
+      return {
+        orderedStyles: [] as string[],
+        rows: [] as PivotTableRow[],
+        colTotals: {} as Record<string, number>,
+        grandTotal: 0,
+        maxCell: 1,
+      };
     }
     const series = styleSales.series;
     const orderedStyles = styleSales.ranking.map(({ style }) => style).filter((style) => style in series);
-
     const colTotals: Record<string, number> = Object.fromEntries(orderedStyles.map((st) => [st, 0]));
     let grandTotal = 0;
+    let maxCell = 1;
 
     const rows: PivotTableRow[] = styleSales.dates.map((dateStr, i) => {
       let rowTotal = 0;
@@ -323,13 +455,14 @@ export const RecentSalesView: React.FC = () => {
         item[st] = val;
         rowTotal += val;
         colTotals[st] += val;
+        if (val > maxCell) maxCell = val;
       });
       item.total = rowTotal;
       grandTotal += rowTotal;
       return item;
     });
 
-    return { orderedStyles, rows, colTotals, grandTotal };
+    return { orderedStyles, rows, colTotals, grandTotal, maxCell };
   }, [styleSales]);
 
   const pivotColumns: TableProps<PivotTableRow>['columns'] = useMemo(() => {
@@ -340,28 +473,48 @@ export const RecentSalesView: React.FC = () => {
         dataIndex: 'date',
         key: 'date',
         fixed: 'left',
-        width: 82,
-        render: (d: string) => <strong className="wb-mono">{shortDate(d)}</strong>,
+        align: 'center',
+        width: 96,
+        render: (d: string) => (
+          <span className="rs-pivot-date">
+            <strong className="wb-mono">{shortDate(d)}</strong>
+          </span>
+        ),
       },
       ...pivotModel.orderedStyles.map((st) => ({
         title: (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+          <div className="rs-pivot-col-head">
             <StyleThumb url={imageMap.get(st)} code={st} size={28} />
             <SkuLinkTag sku={st} parentSku={st} />
           </div>
         ),
         dataIndex: st,
         key: st,
-        align: 'right' as const,
-        width: 112,
-        render: (val: number) => <span className="wb-num">{intText(val)}</span>,
+        align: 'center' as const,
+        width: 118,
+        render: (val: number) => {
+          const v = numVal(val);
+          if (v <= 0) {
+            return <span className="rs-pivot-zero">—</span>;
+          }
+          const intensity = Math.min(1, v / Math.max(1, pivotModel.maxCell));
+          const bgAlpha = (0.04 + intensity * 0.14).toFixed(3);
+          return (
+            <span
+              className="rs-pivot-heat wb-num"
+              style={{ backgroundColor: `rgba(0, 113, 227, ${bgAlpha})` }}
+            >
+              {intText(v)}
+            </span>
+          );
+        },
       })),
       {
         title: '合计',
         dataIndex: 'total',
         key: 'total',
         fixed: 'right',
-        align: 'right',
+        align: 'center',
         width: 88,
         render: (val: number) => (
           <strong className="wb-num" style={{ color: ACCENT }}>
@@ -370,76 +523,201 @@ export const RecentSalesView: React.FC = () => {
         ),
       },
     ];
-  }, [pivotModel.orderedStyles, styleSales?.ranking]);
+  }, [pivotModel.orderedStyles, pivotModel.maxCell, styleSales?.ranking]);
 
-  const styleMetrics: MetricCardItem[] = useMemo(() => {
-    const isLoad = loading && !styleSales;
+  const styleMetrics: KpiItem[] = useMemo(() => {
     const days = Math.max(1, styleSales?.days || 1);
     const grand = styleSales?.grandTotal || 0;
     const head = styleSales?.ranking?.[0];
-    return [
-      { key: 'activeStyles', label: '在售款数', value: styleSales ? intText(styleSales.ranking.length) : '—', note: '窗口内有销量', loading: isLoad },
-      { key: 'totalUnits', label: '窗口总销量', value: styleSales ? `${intText(grand)} 件` : '—', note: '累计销量件数', accent: true, loading: isLoad },
-      { key: 'avgDaily', label: '日均销量', value: styleSales ? `${intText(grand / days)} 件` : '—', note: '总量 / 天数', loading: isLoad },
-      { key: 'topShare', label: '头部款占比', value: head ? pctText(head.share, 0) : '—', note: head ? `Top1 ${head.style}` : '—', loading: isLoad },
-    ];
-  }, [styleSales, loading]);
+    const activeCatalogStyles =
+      styleSales && typeof styleSales.catalogStyleCount === 'number' && styleSales.catalogStyleCount > 0
+        ? styleSales.catalogStyleCount
+        : styleSales?.ranking?.length || 0;
+    const soldStyles = styleSales?.ranking?.length || 0;
 
-  const adMetrics: MetricCardItem[] = useMemo(() => {
-    const s = adProducts?.summary;
-    const isLoad = loading && !adProducts;
     return [
-      { key: 'spend', label: '广告费', value: s ? moneyText(s.totalSpend) : '—', note: '窗口累计', accent: true, loading: isLoad },
-      { key: 'sales', label: '归因销售', value: s ? moneyText(s.totalSales) : '—', note: '广告带来 GMV', loading: isLoad },
-      { key: 'roas', label: 'RoAS', value: s ? ratioText(s.roas) : '—', note: '销售 / 广告费', accent: true, loading: isLoad },
-      { key: 'acos', label: 'ACOS', value: s ? pctText(s.acos, 1) : '—', note: '广告费 / 销售', loading: isLoad },
-      { key: 'orders', label: '广告归因订单', value: s ? `${intText(s.totalOrders)} 单` : '—', note: '窗口累计', loading: isLoad },
-      { key: 'impressions', label: '曝光量', value: s ? intText(s.totalImpressions) : '—', note: '窗口累计', loading: isLoad },
+      {
+        key: 'activeStyles',
+        label: '在售款数',
+        value: styleSales ? `${intText(activeCatalogStyles)} 款` : '—',
+        note: styleSales ? `产品库全部在售 · 窗口动销 ${intText(soldStyles)} 款` : '产品库在售款数',
+        tone: 'accent',
+      },
+      {
+        key: 'totalUnits',
+        label: '窗口总销量',
+        value: styleSales ? `${intText(grand)} 件` : '—',
+        note: '累计销量件数',
+        tone: 'green',
+      },
+      {
+        key: 'avgDaily',
+        label: '日均销量',
+        value: styleSales ? `${intText(grand / days)} 件` : '—',
+        note: '总量 / 窗口天数',
+      },
+      {
+        key: 'topShare',
+        label: '头部款占比',
+        value: head ? pctText(head.share, 0) : '—',
+        note: head ? `Top 1 · ${head.style}` : '—',
+      },
     ];
-  }, [adProducts, loading]);
+  }, [styleSales]);
+
+  const adMetrics: KpiItem[] = useMemo(() => {
+    const s = adProducts?.summary;
+    return [
+      { key: 'spend', label: '广告费', value: s ? moneyText(s.totalSpend) : '—', note: '窗口累计', tone: 'amber' },
+      { key: 'sales', label: '归因销售', value: s ? moneyText(s.totalSales) : '—', note: '广告带来 GMV', tone: 'accent' },
+      { key: 'roas', label: 'RoAS', value: s ? ratioText(s.roas) : '—', note: '归因销售 / 广告费', tone: 'green' },
+      { key: 'acos', label: 'ACOS', value: s ? pctText(s.acos, 1) : '—', note: '广告费 / 归因销售' },
+      { key: 'orders', label: '广告归因订单', value: s ? `${intText(s.totalOrders)} 单` : '—', note: '窗口累计' },
+      { key: 'impressions', label: '曝光量', value: s ? intText(s.totalImpressions) : '—', note: '窗口累计' },
+    ];
+  }, [adProducts]);
 
   const adDetailSource = adProductsLatest?.products ? adProductsLatest : adProducts;
   const adDetailDay = adProductsLatest?.latest ? adProductsLatest.end : null;
 
-  const adColumns: TableProps<AdProductRow>['columns'] = [
-    {
-      title: '产品',
-      key: 'style',
-      width: 175,
-      render: (_, row) => (
-        <Space size="small">
-          <StyleThumb url={row.imageUrl} code={row.style} size={32} />
-          <SkuLinkTag sku={row.style} parentSku={row.style} />
-        </Space>
-      ),
-    },
-    { title: '广告支出', dataIndex: 'spend', align: 'right', width: 105, sorter: (a, b) => a.spend - b.spend, render: (v) => <span className="wb-num">{moneyText(v)}</span> },
-    { title: '归因销售总额', dataIndex: 'sales', align: 'right', width: 115, sorter: (a, b) => a.sales - b.sales, render: (v) => <span className="wb-num">{moneyText(v)}</span> },
-    { title: 'RoAS', dataIndex: 'roas', align: 'right', width: 85, sorter: (a, b) => a.roas - b.roas, render: (v) => <span className="wb-num" style={{ fontWeight: 700 }}>{ratioText(v)}</span> },
-    { title: 'ACOS', dataIndex: 'acos', align: 'right', width: 80, sorter: (a, b) => a.acos - b.acos, render: (v) => <span className="wb-num">{pctText(v, 1)}</span> },
-    { title: '归因订单', dataIndex: 'orders', align: 'right', width: 85, sorter: (a, b) => a.orders - b.orders, render: (v) => <span className="wb-num">{intText(v)}</span> },
-    { title: '点击次数', dataIndex: 'clicks', align: 'right', width: 85, render: (v) => <span className="wb-num">{intText(v)}</span> },
-    { title: '展示次数', dataIndex: 'impressions', align: 'right', width: 95, render: (v) => <span className="wb-num">{intText(v)}</span> },
-    { title: '点击率', dataIndex: 'ctr', align: 'right', width: 80, render: (v) => <span className="wb-num">{pctText(v, 2)}</span> },
-    { title: '平均 CPC', dataIndex: 'cpc', align: 'right', width: 85, render: (v) => <span className="wb-num">{moneyText(v)}</span> },
-    { title: '转化率(订单)', dataIndex: 'conversionRate', align: 'right', width: 100, render: (v) => <span className="wb-num">{pctText(v, 2)}</span> },
-  ];
+  const filteredAdDetailRows = useMemo(() => {
+    const list = adDetailSource?.products || [];
+    if (adTableFilter === 'all') return list;
+    return list.filter((p) => p.spend > 0 || p.sales > 0 || p.impressions > 0 || p.clicks > 0);
+  }, [adDetailSource?.products, adTableFilter]);
+
+  const adDetailActiveCount = useMemo(
+    () =>
+      (adDetailSource?.products || []).filter(
+        (p) => p.spend > 0 || p.sales > 0 || p.impressions > 0 || p.clicks > 0,
+      ).length,
+    [adDetailSource?.products],
+  );
+
+  const adColumns: TableProps<AdProductRow>['columns'] = useMemo(
+    () => [
+      {
+        title: '产品',
+        key: 'style',
+        width: 178,
+        fixed: 'left',
+        render: (_, row) => (
+          <div className="rs-product-cell">
+            <StyleThumb url={row.imageUrl} code={row.style} size={32} />
+            <SkuLinkTag sku={row.style} parentSku={row.style} />
+          </div>
+        ),
+      },
+      {
+        title: '广告支出',
+        dataIndex: 'spend',
+        align: 'right',
+        width: 96,
+        sorter: (a, b) => a.spend - b.spend,
+        render: (v) => <span className="wb-num">{moneyText(v)}</span>,
+      },
+      {
+        title: '归因销售总额',
+        dataIndex: 'sales',
+        align: 'right',
+        width: 108,
+        sorter: (a, b) => a.sales - b.sales,
+        render: (v) => <strong className="wb-num">{moneyText(v)}</strong>,
+      },
+      {
+        title: 'RoAS',
+        dataIndex: 'roas',
+        align: 'right',
+        width: 82,
+        sorter: (a, b) => a.roas - b.roas,
+        render: (v) => {
+          const n = numVal(v);
+          const tone = n >= 4 ? 'is-good' : n >= 2 ? 'is-mid' : n > 0 ? 'is-low' : 'is-flat';
+          return <span className={`rs-roas-pill wb-num ${tone}`}>{ratioText(v)}</span>;
+        },
+      },
+      {
+        title: 'ACOS',
+        dataIndex: 'acos',
+        align: 'right',
+        width: 76,
+        sorter: (a, b) => a.acos - b.acos,
+        render: (v) => <span className="wb-num">{pctText(v, 1)}</span>,
+      },
+      {
+        title: '归因订单',
+        dataIndex: 'orders',
+        align: 'right',
+        width: 80,
+        sorter: (a, b) => a.orders - b.orders,
+        render: (v) => <span className="wb-num">{intText(v)}</span>,
+      },
+      {
+        title: '点击次数',
+        dataIndex: 'clicks',
+        align: 'right',
+        width: 78,
+        render: (v) => <span className="wb-num">{intText(v)}</span>,
+      },
+      {
+        title: '展示次数',
+        dataIndex: 'impressions',
+        align: 'right',
+        width: 88,
+        render: (v) => <span className="wb-num">{intText(v)}</span>,
+      },
+      {
+        title: '点击率',
+        dataIndex: 'ctr',
+        align: 'right',
+        width: 76,
+        render: (v) => <span className="wb-num">{pctText(v, 2)}</span>,
+      },
+      {
+        title: '平均 CPC',
+        dataIndex: 'cpc',
+        align: 'right',
+        width: 82,
+        render: (v) => <span className="wb-num">{moneyText(v)}</span>,
+      },
+      {
+        title: '转化率(订单)',
+        dataIndex: 'conversionRate',
+        align: 'right',
+        width: 96,
+        render: (v) => <span className="wb-num">{pctText(v, 2)}</span>,
+      },
+    ],
+    [],
+  );
+
+  const toggleSeries = (key: keyof typeof visibleSeries) => {
+    setVisibleSeries((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      if (!next.revenue && !next.spend && !next.units) return prev;
+      return next;
+    });
+  };
 
   const trendSvg = useMemo(() => {
     const rows = dailyData?.daily || [];
     if (!rows.length) return null;
-    const width = 680;
-    const height = 250;
-    const left = 54;
-    const right = 92;
-    const top = 16;
-    const bottom = 30;
+
+    const width = 1120;
+    const height = 276;
+    const left = 64;
+    const right = 116;
+    const top = 22;
+    const bottom = 34;
     const plotW = width - left - right;
     const plotH = height - top - bottom;
+
     const maxSales = Math.max(...rows.map((r) => numVal(r.revenue)), 1) * 1.12;
     const maxSpend = Math.max(...rows.map((r) => numVal(r.spend)), 1) * 1.12;
     const maxUnits = Math.max(...rows.map((r) => numVal(r.orders)), 1) * 1.12;
-    const xFor = (i: number) => left + (rows.length === 1 ? plotW / 2 : (i * plotW) / (rows.length - 1));
+
+    const xFor = (i: number) =>
+      left + (rows.length === 1 ? plotW / 2 : (i * plotW) / (rows.length - 1));
     const ySales = (v: number) => top + plotH - (v / maxSales) * plotH;
     const ySpend = (v: number) => top + plotH - (v / maxSpend) * plotH;
     const yUnits = (v: number) => top + plotH - (v / maxUnits) * plotH;
@@ -450,168 +728,250 @@ export const RecentSalesView: React.FC = () => {
     const salesPts = rows.map((r, i) => ({ x: xFor(i), y: ySales(numVal(r.revenue)) }));
     const spendPts = rows.map((r, i) => ({ x: xFor(i), y: ySpend(numVal(r.spend)) }));
     const unitPts = rows.map((r, i) => ({ x: xFor(i), y: yUnits(numVal(r.orders)) }));
+
     const areaPath = `${linePath(salesPts)} L${salesPts[salesPts.length - 1].x.toFixed(1)},${
       top + plotH
     } L${salesPts[0].x.toFixed(1)},${top + plotH} Z`;
-    const labelEvery = Math.max(1, Math.ceil(rows.length / 7));
+    const labelEvery = Math.max(1, Math.ceil(rows.length / 10));
+    const activeIdx = hoverTrendIdx;
+    const activeRow = activeIdx !== null ? rows[activeIdx] : null;
+
+    const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+      const stage = chartStageRef.current;
+      if (!stage) return;
+      const rect = stage.getBoundingClientRect();
+      const relX = e.clientX - rect.left;
+      const relY = e.clientY - rect.top;
+      const svgEl = stage.querySelector('svg');
+      const svgRect = svgEl ? svgEl.getBoundingClientRect() : rect;
+      const svgRelX = ((e.clientX - svgRect.left) / Math.max(1, svgRect.width)) * width;
+
+      let nearest = 0;
+      let minDist = Infinity;
+      for (let i = 0; i < salesPts.length; i++) {
+        const d = Math.abs(salesPts[i].x - svgRelX);
+        if (d < minDist) {
+          minDist = d;
+          nearest = i;
+        }
+      }
+      setHoverTrendIdx(nearest);
+      setHoverPos({ x: relX, y: relY, stageW: rect.width, stageH: rect.height });
+    };
+
+    const handleStageMouseLeave = () => {
+      setHoverTrendIdx(null);
+      setHoverPos(null);
+    };
+
+    const tooltipStyle: React.CSSProperties | undefined = hoverPos
+      ? (() => {
+          const tipW = 204;
+          const tipH = 136;
+          const preferLeft = hoverPos.x + 18 + tipW > hoverPos.stageW - 8;
+          const leftPx = preferLeft
+            ? Math.max(8, hoverPos.x - tipW - 16)
+            : Math.min(hoverPos.stageW - tipW - 8, hoverPos.x + 16);
+          const topPx = Math.min(Math.max(8, hoverPos.y - tipH / 2), Math.max(8, hoverPos.stageH - tipH - 8));
+          return { left: leftPx, top: topPx, right: 'auto' };
+        })()
+      : undefined;
 
     return (
-      <div style={{ position: 'relative' }}>
-        <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: 245, display: 'block' }}>
+      <div
+        ref={chartStageRef}
+        className="rs-chart-stage"
+        onMouseMove={handleStageMouseMove}
+        onMouseLeave={handleStageMouseLeave}
+      >
+        <svg viewBox={`0 0 ${width} ${height}`} className="rs-trend-svg" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <linearGradient id="rsSalesGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#0071e3" stopOpacity="0.18" />
+              <stop offset="100%" stopColor="#0071e3" stopOpacity="0.01" />
+            </linearGradient>
+          </defs>
+
           {[0, 0.25, 0.5, 0.75, 1].map((t) => {
             const y = top + plotH * t;
             return (
               <g key={t}>
-                <line x1={left} x2={left + plotW} y1={y} y2={y} stroke="rgba(16, 32, 58, 0.08)" />
-                <text x={left - 8} y={y + 3} textAnchor="end" fontSize="10" fill="#667994">
-                  ${Math.round(maxSales * (1 - t))}
-                </text>
-                <text x={left + plotW + 8} y={y + 3} textAnchor="start" fontSize="10" fill="#a9710b">
-                  ${Math.round(maxSpend * (1 - t))}
-                </text>
-                <text x={left + plotW + 54} y={y + 3} textAnchor="start" fontSize="10" fill="#0b7d5f">
-                  {Math.round(maxUnits * (1 - t))}
-                </text>
+                <line
+                  x1={left}
+                  x2={left + plotW}
+                  y1={y}
+                  y2={y}
+                  stroke={t === 1 ? 'rgba(0, 0, 0, 0.10)' : 'rgba(0, 0, 0, 0.055)'}
+                  strokeDasharray={t === 1 ? undefined : '3 4'}
+                />
+                {visibleSeries.revenue ? (
+                  <text x={left - 10} y={y + 4} textAnchor="end" fontSize="11" fill="#6e6e73">
+                    ${Math.round(maxSales * (1 - t)).toLocaleString('en-US')}
+                  </text>
+                ) : null}
+                {visibleSeries.spend ? (
+                  <text x={left + plotW + 12} y={y + 4} textAnchor="start" fontSize="11" fill="#c27803">
+                    ${Math.round(maxSpend * (1 - t)).toLocaleString('en-US')}
+                  </text>
+                ) : null}
+                {visibleSeries.units ? (
+                  <text x={left + plotW + 66} y={y + 4} textAnchor="start" fontSize="11" fill="#248a3d">
+                    {Math.round(maxUnits * (1 - t))}件
+                  </text>
+                ) : null}
               </g>
             );
           })}
-          <path d={areaPath} fill="rgba(22, 104, 214, 0.08)" />
-          <path d={linePath(salesPts)} fill="none" stroke="#1668d6" strokeWidth="2.2" />
-          <path d={linePath(spendPts)} fill="none" stroke="#a9710b" strokeWidth="2" />
-          <path d={linePath(unitPts)} fill="none" stroke="#0b7d5f" strokeWidth="2" />
-          {rows.map((r, i) => (
-            <g key={r.date}>
-              {(i % labelEvery === 0 || i === rows.length - 1) && (
-                <text x={salesPts[i].x} y={height - 8} textAnchor="middle" fontSize="10" fill="#667994">
-                  {shortDate(r.date)}
-                </text>
-              )}
-              <circle cx={salesPts[i].x} cy={salesPts[i].y} r={hoverTrendIdx === i ? 5 : 3.2} fill="#1668d6" />
-              <circle cx={spendPts[i].x} cy={spendPts[i].y} r={hoverTrendIdx === i ? 5 : 3} fill="#a9710b" />
-              <circle cx={unitPts[i].x} cy={unitPts[i].y} r={hoverTrendIdx === i ? 5 : 2.8} fill="#0b7d5f" />
-              <rect
-                x={salesPts[i].x - plotW / Math.max(1, rows.length) / 2}
-                y={top}
-                width={Math.max(12, plotW / Math.max(1, rows.length))}
-                height={plotH}
-                fill="transparent"
-                onMouseEnter={() => setHoverTrendIdx(i)}
-                onMouseLeave={() => setHoverTrendIdx(null)}
-              />
-            </g>
-          ))}
+
+          {activeIdx !== null ? (
+            <line
+              x1={salesPts[activeIdx].x}
+              x2={salesPts[activeIdx].x}
+              y1={top}
+              y2={top + plotH}
+              stroke="rgba(0, 113, 227, 0.28)"
+              strokeWidth="1.2"
+              strokeDasharray="3 3"
+            />
+          ) : null}
+
+          {visibleSeries.revenue ? (
+            <>
+              <path d={areaPath} fill="url(#rsSalesGrad)" />
+              <path d={linePath(salesPts)} fill="none" stroke="#0071e3" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+            </>
+          ) : null}
+          {visibleSeries.spend ? (
+            <path d={linePath(spendPts)} fill="none" stroke="#ff9500" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          ) : null}
+          {visibleSeries.units ? (
+            <path d={linePath(unitPts)} fill="none" stroke="#248a3d" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          ) : null}
+
+          {rows.map((r, i) => {
+            const isHover = activeIdx === i;
+            return (
+              <g key={r.date}>
+                {(i % labelEvery === 0 || i === rows.length - 1) && (
+                  <text
+                    x={salesPts[i].x}
+                    y={height - 10}
+                    textAnchor="middle"
+                    fontSize="11"
+                    fontWeight={isHover ? 600 : 400}
+                    fill={isHover ? '#1d1d1f' : '#6e6e73'}
+                  >
+                    {shortDate(r.date)}
+                  </text>
+                )}
+                {visibleSeries.revenue ? (
+                  <circle
+                    cx={salesPts[i].x}
+                    cy={salesPts[i].y}
+                    r={isHover ? 5.5 : 3.4}
+                    fill="#0071e3"
+                    stroke="#ffffff"
+                    strokeWidth={isHover ? 2 : 1.4}
+                  />
+                ) : null}
+                {visibleSeries.spend ? (
+                  <circle
+                    cx={spendPts[i].x}
+                    cy={spendPts[i].y}
+                    r={isHover ? 5.2 : 3.2}
+                    fill="#ff9500"
+                    stroke="#ffffff"
+                    strokeWidth={isHover ? 2 : 1.4}
+                  />
+                ) : null}
+                {visibleSeries.units ? (
+                  <circle
+                    cx={unitPts[i].x}
+                    cy={unitPts[i].y}
+                    r={isHover ? 5.2 : 3.2}
+                    fill="#248a3d"
+                    stroke="#ffffff"
+                    strokeWidth={isHover ? 2 : 1.4}
+                  />
+                ) : null}
+                <rect
+                  x={salesPts[i].x - plotW / Math.max(1, rows.length) / 2}
+                  y={top}
+                  width={Math.max(18, plotW / Math.max(1, rows.length))}
+                  height={plotH}
+                  fill="transparent"
+                  style={{ cursor: 'crosshair' }}
+                  onMouseEnter={() => setHoverTrendIdx(i)}
+                  onMouseLeave={() => setHoverTrendIdx(null)}
+                />
+              </g>
+            );
+          })}
         </svg>
-        {hoverTrendIdx !== null && rows[hoverTrendIdx] ? (
-          <div
-            style={{
-              position: 'absolute',
-              top: 8,
-              right: 12,
-              padding: '8px 12px',
-              borderRadius: 8,
-              background: '#ffffff',
-              border: '1px solid rgba(16, 32, 58, 0.14)',
-              boxShadow: '0 8px 24px rgba(16, 32, 58, 0.12)',
-              fontSize: 12,
-              pointerEvents: 'none',
-            }}
-          >
-            <strong className="wb-mono">{rows[hoverTrendIdx].date}</strong>
-            <div style={{ color: '#1668d6' }}>销售额：{moneyText(rows[hoverTrendIdx].revenue)}</div>
-            <div style={{ color: '#a9710b' }}>广告费：{moneyText(rows[hoverTrendIdx].spend)}</div>
-            <div style={{ color: '#0b7d5f' }}>销量：{intText(rows[hoverTrendIdx].orders)} 件</div>
+
+        {activeRow && tooltipStyle ? (
+          <div className="rs-chart-tooltip" style={tooltipStyle}>
+            <div className="rs-chart-tooltip-head">
+              <strong className="wb-mono">{activeRow.date}</strong>
+              <span>{weekdayCN(activeRow.date)}</span>
+            </div>
+            <div className="rs-chart-tooltip-row">
+              <span className="rs-dot-label"><i style={{ background: '#0071e3' }} />销售额</span>
+              <strong className="wb-num">{moneyText(activeRow.revenue)}</strong>
+            </div>
+            <div className="rs-chart-tooltip-row">
+              <span className="rs-dot-label"><i style={{ background: '#ff9500' }} />广告费</span>
+              <strong className="wb-num">{moneyText(activeRow.spend)}</strong>
+            </div>
+            <div className="rs-chart-tooltip-row">
+              <span className="rs-dot-label"><i style={{ background: '#248a3d' }} />销量</span>
+              <strong className="wb-num">{intText(activeRow.orders)} 件</strong>
+            </div>
+            <div className="rs-chart-tooltip-foot">
+              件均 {moneyText(activeRow.avgOrderValue)} · 归因 {intText(activeRow.adOrders)} 单
+            </div>
           </div>
         ) : null}
       </div>
     );
-  }, [dailyData?.daily, hoverTrendIdx]);
-
-  const scatterSvg = useMemo(() => {
-    const pts = (adProducts?.products || []).filter((p) => p.spend > 0 && p.sales > 0);
-    if (!pts.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有广告数据" />;
-    const width = 560;
-    const height = 250;
-    const left = 54;
-    const right = 18;
-    const top = 16;
-    const bottom = 32;
-    const plotW = width - left - right;
-    const plotH = height - top - bottom;
-    const maxSpend = Math.max(...pts.map((p) => p.spend), 1) * 1.12;
-    const maxSales = Math.max(...pts.map((p) => p.sales), 1) * 1.12;
-    const maxOrders = Math.max(...pts.map((p) => p.orders), 1);
-
-    return (
-      <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: 245, display: 'block' }}>
-        {[0, 0.5, 1].map((t) => {
-          const y = top + plotH * t;
-          const x = left + plotW * t;
-          return (
-            <g key={t}>
-              <line x1={left} x2={left + plotW} y1={y} y2={y} stroke="rgba(16, 32, 58, 0.08)" />
-              <text x={left - 8} y={y + 3} textAnchor="end" fontSize="10" fill="#667994">
-                {moneyText(maxSales * (1 - t), 0)}
-              </text>
-              <line x1={x} x2={x} y1={top} y2={top + plotH} stroke="rgba(16, 32, 58, 0.08)" />
-              <text x={x} y={height - 14} textAnchor="middle" fontSize="10" fill="#667994">
-                {moneyText(maxSpend * t, 0)}
-              </text>
-            </g>
-          );
-        })}
-        {pts.map((p) => {
-          const cx = left + (p.spend / maxSpend) * plotW;
-          const cy = top + plotH - (p.sales / maxSales) * plotH;
-          const r = 4.5 + Math.sqrt(p.orders / maxOrders) * 11;
-          return (
-            <HeroTooltip
-              key={p.style}
-              content={`${p.style} · 广告费 ${moneyText(p.spend, 0)} · 归因销售 ${moneyText(
-                p.sales,
-                0,
-              )} · 归因订单 ${intText(p.orders)} 单 · RoAS ${ratioText(p.roas)}`}
-            >
-              <circle
-                cx={cx}
-                cy={cy}
-                r={r}
-                fill="rgba(255, 149, 0, 0.5)"
-                stroke="#d97706"
-                strokeWidth="1.5"
-                role="button"
-                tabIndex={0}
-                aria-label={`查看 ${p.style} 产品详情`}
-                className="cursor-pointer focus-visible:stroke-[#0071e3] focus-visible:stroke-[3px]"
-                onClick={() => workbenchBridge.openProductDashboard(p.style)}
-                onKeyDown={(event) => {
-                  if (event.key !== 'Enter' && event.key !== ' ') return;
-                  event.preventDefault();
-                  if (!event.repeat) workbenchBridge.openProductDashboard(p.style);
-                }}
-              />
-            </HeroTooltip>
-          );
-        })}
-        <text x={left + plotW / 2} y={height - 2} textAnchor="middle" fontSize="10" fill="#667994">
-          广告费 (USD)
-        </text>
-      </svg>
-    );
-  }, [adProducts?.products]);
+  }, [dailyData?.daily, hoverTrendIdx, hoverPos, visibleSeries]);
 
   const reversedDaily = useMemo(() => [...(dailyData?.daily || [])].reverse(), [dailyData?.daily]);
-  const topAdBars = useMemo(() => (adProducts?.products || []).slice(0, 15), [adProducts?.products]);
-  const maxAdSales = Math.max(...topAdBars.map((p) => p.sales), 1);
+
+  const topAdBars = useMemo(
+    () =>
+      [...(adProducts?.products || [])]
+        .filter((p) => numVal(p.sales) > 0)
+        .sort((a, b) => numVal(b.sales) - numVal(a.sales))
+        .slice(0, 15),
+    [adProducts?.products],
+  );
+  const maxAdSales = Math.max(...topAdBars.map((p) => numVal(p.sales)), 1);
 
   return (
     <ConfigProvider locale={zhCN} theme={getWorkbenchTheme(ACCENT)}>
-      <PageHeaderCard
-        eyebrow="DAILY SALES & AD ANALYTICS"
-        title="每日销售数量与各款广告表现"
-        description="查看全店每日销量、广告归因订单、各款销量矩阵和父 SKU 级广告表现。"
-        accentColor={ACCENT}
-        extra={
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+      <div className="rs-page">
+        <header className="rs-hero">
+          <div className="rs-hero-main">
+            <div className="rs-hero-eyebrow">DAILY SALES &amp; AD ANALYTICS</div>
+            <h1 className="rs-hero-title">每日销售数量与各款广告表现</h1>
+            <div className="rs-hero-status">
+              <span className={`rs-status-dot${error ? ' is-error' : loading && !dailyData ? ' is-loading' : ''}`} />
+              <span>
+                {error
+                  ? `读取失败：${error}`
+                  : dailyData
+                    ? `近 ${dailyData.days} 天（${dailyData.start} ~ ${dailyData.end}）· 共 ${dailyData.daily.length} 个业务日 · 北京时间 16:00 前显示至昨日`
+                    : '正在读取每日销售数量统计…'}
+              </span>
+            </div>
+          </div>
+
+          <div className="rs-hero-actions">
+            <div className="rs-hero-date-pill">
+              <span className="rs-hero-date-label">最新业务日</span>
+              <strong className="wb-mono">{dailyData?.end || '—'}</strong>
+            </div>
             <HeroButton
               color="primary"
               variant="flat"
@@ -620,197 +980,241 @@ export const RecentSalesView: React.FC = () => {
               startContent={!loading ? <ReloadOutlined /> : undefined}
               isLoading={loading}
               onPress={() => void loadData()}
-              className="font-semibold"
+              className="rs-refresh-btn"
             >
               刷新数据
             </HeroButton>
           </div>
-        }
-      />
+        </header>
 
-      <SyncStatusBanner
-        tone={error ? 'danger' : loading && !dailyData ? 'loading' : 'success'}
-        headline={
-          error
-            ? '读取失败'
-            : dailyData
-              ? `近 ${dailyData.days} 天经营概览`
-              : '正在读取每日销售数量统计'
-        }
-        detail={
-          error
-            ? error
-            : dailyData
-              ? `窗口 ${dailyData.start} ~ ${dailyData.end}，共 ${dailyData.daily.length} 个有数据的日期；北京时间 16:00 前显示至昨日`
-              : '请稍候。'
-        }
-        metaLabel="最新业务日"
-        metaValue={dailyData?.end || '—'}
-      />
-
-      {error ? (
-        <div style={{ marginBottom: 14 }}>
+        {error ? (
           <Alert type="error" showIcon message="数据加载失败" description={error} />
-        </div>
-      ) : null}
+        ) : null}
 
-      <h3 className="wb-detail-section-title">经营概览</h3>
-      <MetricCardGrid items={overviewMetrics} columns={4} accentColor={ACCENT} />
+        <section className="rs-section" aria-label="经营概览">
+          <div className="rs-section-head">
+            <h2 className="rs-section-title">经营概览</h2>
+            <span className="rs-section-hint">全店销量、GMV 与广告漏斗核心指标</span>
+          </div>
+          <AppleKpiRow items={overviewMetrics} columns={5} loading={loading && !dailyData} />
+        </section>
 
-      <HeroCard shadow="sm" radius="lg" className="wb-panel border border-black/[0.06] bg-white" aria-label="近期趋势">
-        <HeroCardHeader className="wb-panel-header">
-          <h3 className="wb-panel-title">近期趋势</h3>
-          <Space size="small" wrap>
-            <HeroChip size="sm" variant="dot" color="primary">销售额</HeroChip>
-            <HeroChip size="sm" variant="dot" color="warning">广告投入</HeroChip>
-            <HeroChip size="sm" variant="dot" color="success">销量（件）</HeroChip>
-          </Space>
-        </HeroCardHeader>
-        <HeroCardBody className="p-4">
-          {loading && !dailyData ? (
-            <div style={{ padding: 64, textAlign: 'center' }}>
-              <HeroSpinner color="primary" size="md" />
+        <section className="rs-card" aria-label="近期趋势">
+          <div className="rs-card-header">
+            <div>
+              <h3 className="rs-card-title">近期趋势</h3>
+              <p className="rs-card-subtitle">点击右侧图例可单独开关指标曲线，悬停查看当日完整指标</p>
             </div>
-          ) : trendSvg ? (
-            trendSvg
-          ) : (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有趋势数据" />
-          )}
-        </HeroCardBody>
-      </HeroCard>
-
-      <HeroCard shadow="sm" radius="lg" className="wb-panel border border-black/[0.06] bg-white" aria-label="每日明细">
-        <HeroCardHeader className="wb-panel-header">
-          <div>
-            <h3 className="wb-panel-title">每日明细</h3>
-            <p className="wb-panel-subtitle">全店销量按件计，广告归因订单按单计</p>
+            <div className="rs-legend-group" role="group" aria-label="曲线开关">
+              <button
+                type="button"
+                className={`rs-legend-pill${visibleSeries.revenue ? ' is-active' : ''}`}
+                onClick={() => toggleSeries('revenue')}
+              >
+                <i style={{ background: '#0071e3' }} />
+                销售额
+              </button>
+              <button
+                type="button"
+                className={`rs-legend-pill${visibleSeries.spend ? ' is-active' : ''}`}
+                onClick={() => toggleSeries('spend')}
+              >
+                <i style={{ background: '#ff9500' }} />
+                广告投入
+              </button>
+              <button
+                type="button"
+                className={`rs-legend-pill${visibleSeries.units ? ' is-active' : ''}`}
+                onClick={() => toggleSeries('units')}
+              >
+                <i style={{ background: '#248a3d' }} />
+                销量（件）
+              </button>
+            </div>
           </div>
-        </HeroCardHeader>
-        <HeroCardBody style={{ padding: '0 12px 12px' }}>
-          <Table<DailyRow>
-            size="small"
-            rowKey="date"
-            columns={dailyColumns}
-            dataSource={reversedDaily}
-            loading={loading && !dailyData}
-            pagination={{ pageSize: 20, showSizeChanger: false, size: 'small' }}
-            scroll={{ x: 1300 }}
-            locale={{ emptyText: '没有每日明细' }}
-          />
-        </HeroCardBody>
-      </HeroCard>
-
-      <h3 className="wb-detail-section-title">各款销量</h3>
-      <MetricCardGrid items={styleMetrics} columns={4} accentColor={ACCENT} />
-
-      <HeroCard shadow="sm" radius="lg" className="wb-panel border border-black/[0.06] bg-white" aria-label="各款每日销量明细">
-        <HeroCardHeader className="wb-panel-header">
-          <div>
-            <h3 className="wb-panel-title">各款每日销量明细</h3>
-            <p className="wb-panel-subtitle">
-              行=日期，列=款号（按原始报表列序），含合计；自适应宽度
-            </p>
+          <div className="rs-card-body">
+            {loading && !dailyData ? (
+              <div className="rs-empty-box">
+                <HeroSpinner color="primary" size="md" />
+              </div>
+            ) : trendSvg ? (
+              trendSvg
+            ) : (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有趋势数据" />
+            )}
           </div>
-        </HeroCardHeader>
-        <HeroCardBody style={{ padding: '0 12px 12px' }}>
-          <Table<PivotTableRow>
-            size="small"
-            rowKey="key"
-            columns={pivotColumns}
-            dataSource={pivotModel.rows}
-            loading={loading && !styleSales}
-            pagination={false}
-            scroll={{ x: 'max-content', y: 460 }}
-            locale={{ emptyText: '没有各款销量数据' }}
-            summary={() =>
-              pivotModel.rows.length > 0 ? (
-                <Table.Summary fixed>
-                  <Table.Summary.Row>
-                    <Table.Summary.Cell index={0}>
-                      <strong>合计</strong>
-                    </Table.Summary.Cell>
-                    {pivotModel.orderedStyles.map((st, idx) => (
-                      <Table.Summary.Cell key={st} index={idx + 1} align="right">
-                        <strong className="wb-num">{intText(pivotModel.colTotals[st])}</strong>
+        </section>
+
+        <section className="rs-card" aria-label="每日明细">
+          <div className="rs-card-header">
+            <div>
+              <h3 className="rs-card-title">每日明细</h3>
+              <p className="rs-card-subtitle">全店销量按件计，广告归因订单按单计，按日期倒序展示</p>
+            </div>
+          </div>
+          <div className="rs-table-body">
+            <Table<DailyRow>
+              className="rs-apple-table"
+              size="small"
+              rowKey="date"
+              columns={dailyColumns}
+              dataSource={reversedDaily}
+              loading={loading && !dailyData}
+              pagination={{ pageSize: 20, showSizeChanger: false, size: 'small', hideOnSinglePage: true }}
+              scroll={{ x: 1080 }}
+              locale={{ emptyText: '没有每日明细' }}
+            />
+          </div>
+        </section>
+
+        <section className="rs-section" aria-label="各款销量">
+          <div className="rs-section-head">
+            <h2 className="rs-section-title">各款销量</h2>
+            <span className="rs-section-hint">在售款数以产品库全部在售款为准</span>
+          </div>
+          <AppleKpiRow items={styleMetrics} columns={4} loading={loading && !styleSales} />
+        </section>
+
+        <section className="rs-card" aria-label="各款每日销量明细">
+          <div className="rs-card-header">
+            <div>
+              <h3 className="rs-card-title">各款每日销量明细</h3>
+              <p className="rs-card-subtitle">行 = 日期，列 = 款号（按销量降序），蓝色深浅直观反映单日销量热度</p>
+            </div>
+          </div>
+          <div className="rs-table-body">
+            <Table<PivotTableRow>
+              className="rs-apple-table rs-pivot-table"
+              size="small"
+              rowKey="key"
+              columns={pivotColumns}
+              dataSource={pivotModel.rows}
+              loading={loading && !styleSales}
+              pagination={false}
+              scroll={{ x: 'max-content' }}
+              locale={{ emptyText: '没有各款销量数据' }}
+              summary={() =>
+                pivotModel.rows.length > 0 ? (
+                  <Table.Summary fixed>
+                    <Table.Summary.Row>
+                      <Table.Summary.Cell index={0} align="center">
+                        <strong>合计</strong>
                       </Table.Summary.Cell>
-                    ))}
-                    <Table.Summary.Cell index={pivotModel.orderedStyles.length + 1} align="right">
-                      <strong className="wb-num" style={{ color: ACCENT }}>
-                        {intText(pivotModel.grandTotal)}
-                      </strong>
-                    </Table.Summary.Cell>
-                  </Table.Summary.Row>
-                </Table.Summary>
-              ) : null
-            }
-          />
-        </HeroCardBody>
-      </HeroCard>
+                      {pivotModel.orderedStyles.map((st, idx) => (
+                        <Table.Summary.Cell key={st} index={idx + 1} align="center">
+                          <strong className="wb-num">{intText(pivotModel.colTotals[st])}</strong>
+                        </Table.Summary.Cell>
+                      ))}
+                      <Table.Summary.Cell index={pivotModel.orderedStyles.length + 1} align="center">
+                        <strong className="wb-num" style={{ color: ACCENT }}>
+                          {intText(pivotModel.grandTotal)}
+                        </strong>
+                      </Table.Summary.Cell>
+                    </Table.Summary.Row>
+                  </Table.Summary>
+                ) : null
+              }
+            />
+          </div>
+        </section>
 
-      <h3 className="wb-detail-section-title">广告表现</h3>
-      <MetricCardGrid items={adMetrics} columns={3} accentColor={ACCENT} />
+        <section className="rs-section" aria-label="广告表现">
+          <div className="rs-section-head">
+            <h2 className="rs-section-title">广告表现</h2>
+            <span className="rs-section-hint">窗口累计广告投入与父 SKU 归因产出</span>
+          </div>
+          <AppleKpiRow items={adMetrics} columns={6} loading={loading && !adProducts} />
+        </section>
 
-      <div className="wb-dash-grid-2">
-        <HeroCard shadow="sm" radius="lg" className="border border-black/[0.06] bg-white">
-          <HeroCardHeader className="border-b border-black/[0.05] px-4 py-3 text-[14px] font-semibold text-[#1d1d1f]">
-            产品归因销售排行（Top 15）
-          </HeroCardHeader>
-          <HeroCardBody className="p-4">
+        <section className="rs-card" aria-label="产品归因销售排行">
+          <div className="rs-card-header">
+            <div>
+              <h3 className="rs-card-title">产品归因销售排行（Top {topAdBars.length || 15}）</h3>
+              <p className="rs-card-subtitle">按窗口归因销售额降序排列，已自动隐藏 0 归因款号；点击款号可直达产品详情</p>
+            </div>
+          </div>
+          <div className="rs-card-body">
             {topAdBars.length > 0 ? (
-              <div style={{ display: 'grid', gap: 8 }}>
-                {topAdBars.map((p) => (
-                  <div key={p.style}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                      <strong className="wb-mono">{p.style}</strong>
-                      <span className="wb-num">
-                        {moneyText(p.sales, 0)} · RoAS {ratioText(p.roas)}
-                      </span>
+              <div className="rs-rank-grid">
+                {topAdBars.map((p, idx) => {
+                  const pct = Math.max(4, Number(((numVal(p.sales) / maxAdSales) * 100).toFixed(1)));
+                  const roasTone =
+                    p.roas >= 4 ? 'is-good' : p.roas >= 2 ? 'is-mid' : p.roas > 0 ? 'is-low' : 'is-flat';
+                  return (
+                    <div key={p.style} className="rs-rank-item">
+                      <div className="rs-rank-top">
+                        <div className="rs-rank-left">
+                          <span className={`rs-rank-index${idx < 3 ? ' is-top' : ''}`}>{idx + 1}</span>
+                          <StyleThumb url={p.imageUrl} code={p.style} size={30} />
+                          <div className="rs-rank-ident">
+                            <SkuLinkTag sku={p.style} parentSku={p.style} />
+                            <span className="rs-rank-sub">
+                              广告费 {moneyText(p.spend, 0)} · {intText(p.orders)} 单
+                            </span>
+                          </div>
+                        </div>
+                        <div className="rs-rank-right">
+                          <strong className="rs-rank-sales wb-num">{moneyText(p.sales, 0)}</strong>
+                          <span className={`rs-roas-pill wb-num ${roasTone}`}>RoAS {ratioText(p.roas)}</span>
+                        </div>
+                      </div>
+                      <div className="rs-rank-track">
+                        <div className="rs-rank-fill" style={{ width: `${pct}%` }} />
+                      </div>
                     </div>
-                    <Progress
-                      percent={Number(((p.sales / maxAdSales) * 100).toFixed(1))}
-                      showInfo={false}
-                      strokeColor={WORKBENCH_COLORS.productionGreen}
-                      size="small"
-                    />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有广告数据" />
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="窗口内暂无产生归因销售的广告款号" />
             )}
-          </HeroCardBody>
-        </HeroCard>
-
-        <HeroCard shadow="sm" radius="lg" className="border border-black/[0.06] bg-white">
-          <HeroCardHeader className="border-b border-black/[0.05] px-4 py-3 text-[14px] font-semibold text-[#1d1d1f]">
-            广告费与归因销售（气泡大小代表归因订单数）
-          </HeroCardHeader>
-          <HeroCardBody className="p-4">{scatterSvg}</HeroCardBody>
-        </HeroCard>
-      </div>
-
-      <HeroCard shadow="sm" radius="lg" className="wb-panel border border-black/[0.06] bg-white" aria-label="广告产品明细">
-        <HeroCardHeader className="wb-panel-header">
-          <div>
-            <h3 className="wb-panel-title">广告产品明细</h3>
-            <p className="wb-panel-subtitle">
-              {adDetailDay ? `最新一天（${adDetailDay}）· 按广告费降序` : '按广告费降序，父 SKU 级聚合'}
-            </p>
           </div>
-        </HeroCardHeader>
-        <HeroCardBody style={{ padding: '0 12px 12px' }}>
-          <Table<AdProductRow>
-            size="small"
-            rowKey="style"
-            columns={adColumns}
-            dataSource={adDetailSource?.products || []}
-            loading={loading && !adProducts}
-            pagination={{ pageSize: 20, showSizeChanger: false, size: 'small' }}
-            scroll={{ x: 1180 }}
-            locale={{ emptyText: '没有广告产品明细' }}
-          />
-        </HeroCardBody>
-      </HeroCard>
+        </section>
+
+        <section className="rs-card" aria-label="广告产品明细">
+          <div className="rs-card-header">
+            <div>
+              <h3 className="rs-card-title">广告产品明细</h3>
+              <p className="rs-card-subtitle">
+                {adDetailDay ? `最新一天（${adDetailDay}）· 按广告费降序` : '按广告费降序，父 SKU 级聚合'}
+              </p>
+            </div>
+            <div className="rs-segmented" role="tablist" aria-label="广告明细筛选">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={adTableFilter === 'active'}
+                className={`rs-segmented-btn${adTableFilter === 'active' ? ' is-active' : ''}`}
+                onClick={() => setAdTableFilter('active')}
+              >
+                有投放数据 ({adDetailActiveCount})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={adTableFilter === 'all'}
+                className={`rs-segmented-btn${adTableFilter === 'all' ? ' is-active' : ''}`}
+                onClick={() => setAdTableFilter('all')}
+              >
+                全部款号 ({(adDetailSource?.products || []).length})
+              </button>
+            </div>
+          </div>
+          <div className="rs-table-body">
+            <Table<AdProductRow>
+              className="rs-apple-table"
+              size="small"
+              rowKey="style"
+              columns={adColumns}
+              dataSource={filteredAdDetailRows}
+              loading={loading && !adProducts}
+              pagination={{ pageSize: 20, showSizeChanger: false, size: 'small', hideOnSinglePage: true }}
+              scroll={{ x: 1080 }}
+              locale={{ emptyText: '没有广告产品明细' }}
+            />
+          </div>
+        </section>
+      </div>
     </ConfigProvider>
   );
 };

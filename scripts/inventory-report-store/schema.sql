@@ -57,8 +57,9 @@ CREATE TABLE IF NOT EXISTS inventory_skus (
 CREATE TABLE IF NOT EXISTS report_pages (
     brand_slug VARCHAR(100) NOT NULL,
     filename VARCHAR(180) NOT NULL,
-    kind ENUM('brand','item','edition','keyword') NOT NULL,
+    kind ENUM('brand','item','edition','keyword','change') NOT NULL,
     title VARCHAR(1000),
+    summary JSON NULL,
     updated_at DATETIME(6) NOT NULL,
     content_hash BINARY(32) NOT NULL,
     html_gzip MEDIUMBLOB NOT NULL,

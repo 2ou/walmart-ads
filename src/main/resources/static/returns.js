@@ -1,7 +1,8 @@
 (() => {
   const state = {
     data: null,
-    loading: false,
+    indexes: null,
+    metrics: null,
     selectedMonth: null,
     group: "parent",
     risk: "all",
@@ -17,6 +18,7 @@
     detailPage: 0,
     pageSize: 50,
   };
+  let activeRequest = null;
   let pendingParentSku = null;
 
   const $ = (selector) => document.querySelector(selector);
@@ -63,15 +65,16 @@
           <p>申请件数与已完成退款分开统计。款号累计总退款率的销量分母仅取退款文件首月至末月内的订单销量，报表月份和实际申请月份同时保留。</p>
         </div>
         <label class="return-month-control" for="returnMonthSelect">查看月份
-          <select id="returnMonthSelect" aria-label="选择退款月份"></select>
+          <select id="returnMonthSelect" aria-label="选择退款月份" data-wb-period></select>
         </label>
       </div>
       <div class="status-banner" id="returnStatusBanner">
         <div class="status-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 7H4v-4"/><path d="M4 7a8 8 0 1 1-1 8"/></svg>
         </div>
-        <div class="status-copy"><strong id="returnStatusHeadline">正在读取退款数据</strong><span id="returnStatusDetail">请稍候。</span></div>
+        <div class="status-copy" role="status"><strong id="returnStatusHeadline">正在读取退款数据</strong><span id="returnStatusDetail">请稍候。</span></div>
         <div class="status-range mono" id="returnDateRange"></div>
+        <button class="secondary-button" type="button" id="returnRetryLoad" hidden>重试</button>
       </div>
       <section class="return-account-rollup" aria-labelledby="returnAccountRollupTitle">
         <div class="return-account-rollup-lead">
@@ -200,20 +203,21 @@
     if (!content || $("#view-returns")) return;
     content.insertAdjacentHTML("beforeend", pageHtml);
     bindControls();
+    window.workbenchReactUI?.updateReturnMetrics?.(state.metrics);
     if (window.workbenchBridge?.getActiveView() === "returns") {
       window.workbenchBridge.switchView("returns", { preserveHistory: true });
     }
   }
 
   window.returnsView = {
+    getMetrics: () => state.metrics,
     load: (force = false, parentSku = null) => {
       if (!$("#view-returns")) return false;
-      if (force) state.data = null;
       if (parentSku) {
-        if (state.data && !state.loading) selectParent(parentSku, true);
+        if (state.data && !activeRequest && !force) selectParent(parentSku, true);
         else pendingParentSku = parentSku;
       }
-      if (!state.data && !state.loading) loadReturns(state.selectedMonth);
+      if (force || (!state.data && !activeRequest)) loadReturns(state.selectedMonth);
       syncPageMeta();
       return true;
     },
@@ -233,13 +237,7 @@
 
   function bindControls() {
     $("#returnMonthSelect").addEventListener("change", (event) => {
-      state.selectedMonth = event.target.value;
-      state.selectedParentSku = null;
-      state.selectedColor = null;
-      state.selectedSize = null;
-      state.overviewPage = 0;
-      state.detailPage = 0;
-      loadReturns(state.selectedMonth);
+      loadReturns(event.target.value);
     });
     $("#returnParentSelect").addEventListener("change", (event) => {
       selectParent(event.target.value, true);
@@ -251,19 +249,36 @@
       state.detailPage = 0;
       renderScopedAnalysis();
     });
-    $("#returnSearch").addEventListener("input", (event) => {
-      state.search = event.target.value;
+    bindSearch($("#returnSearch"), (value) => {
+      state.search = value;
       state.overviewPage = 0;
       renderOverview();
     });
-    $("#returnDetailSearch").addEventListener("input", (event) => {
-      state.detailSearch = event.target.value;
+    bindSearch($("#returnDetailSearch"), (value) => {
+      state.detailSearch = value;
       state.detailPage = 0;
       renderDetails();
     });
-    $("#returnTrendSeriesSearch").addEventListener("input", (event) => {
-      state.trendSearch = event.target.value;
+    bindSearch($("#returnTrendSeriesSearch"), (value) => {
+      state.trendSearch = value;
       renderTrendSeriesControl();
+    });
+    const seriesControl = $("#returnTrendSeriesControl");
+    seriesControl.addEventListener("toggle", () => {
+      if (seriesControl.open) renderTrendSeriesControl();
+    });
+    $("#returnTrendSeriesOptions").addEventListener("change", (event) => {
+      const checkbox = event.target.closest("[data-return-trend-parent]");
+      if (!checkbox) return;
+      if (checkbox.checked) state.trendSelectedParents.add(checkbox.dataset.returnTrendParent);
+      else state.trendSelectedParents.delete(checkbox.dataset.returnTrendParent);
+      renderTrendSeriesControl(false);
+      renderTrend();
+    });
+    $("#returnTrendClearSelected").addEventListener("click", () => {
+      state.trendSelectedParents.clear();
+      renderTrendSeriesControl();
+      renderTrend();
     });
     document.addEventListener("click", (event) => {
       const control = $("#returnTrendSeriesControl");
@@ -306,34 +321,64 @@
     });
   }
 
+  function bindSearch(input, update) {
+    let timer;
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => update(input.value), 120);
+    });
+  }
+
   async function loadReturns(month) {
-    if (state.loading || !$("#view-returns")) return;
-    state.loading = true;
+    if (!$("#view-returns")) return;
+    activeRequest?.abort();
+    const controller = new AbortController();
+    activeRequest = controller;
+    const retry = $("#returnRetryLoad");
+    retry.hidden = true;
     $("#returnStatusHeadline").textContent = "正在读取退款数据";
-    $("#returnStatusDetail").textContent = "正在关联订单销量、Item ID、SKU、款号、颜色和尺码。";
+    $("#returnStatusDetail").textContent = state.selectedMonth
+      ? `加载完成前继续显示 ${state.selectedMonth} 的结果。`
+      : "正在关联订单销量和退款记录。";
     try {
       const query = month ? `?month=${encodeURIComponent(month)}` : "";
-      const response = await fetch(`/api/returns/data${query}`);
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+      const response = await fetch(`/api/returns/data${query}`, { cache: "no-store", signal });
       const payload = await response.json();
+      if (activeRequest !== controller) return;
       if (!response.ok || !payload.success) throw new Error(payload.message || `HTTP ${response.status}`);
+      const loadedMonth = payload.data.meta.selectedMonth;
+      if (loadedMonth !== state.selectedMonth) {
+        state.selectedParentSku = null;
+        state.selectedColor = null;
+        state.selectedSize = null;
+        state.overviewPage = 0;
+        state.detailPage = 0;
+      }
+      state.indexes = indexReturns(payload.data);
       state.data = payload.data;
-      state.selectedMonth = payload.data.meta.selectedMonth;
+      state.selectedMonth = loadedMonth;
       if (pendingParentSku) {
         applyParentScope(pendingParentSku, true);
         pendingParentSku = null;
       }
       render();
     } catch (error) {
+      if (activeRequest !== controller) return;
+      const message = error.name === "TimeoutError" ? "请求超过 30 秒，请重试。" : error.message;
       $("#returnStatusHeadline").textContent = "退款数据读取失败";
-      $("#returnStatusDetail").textContent = error.message;
-      if (window.workbenchReactUI?.updateReturnMetrics) {
-        window.workbenchReactUI.updateReturnMetrics([]);
+      $("#returnStatusDetail").textContent = state.selectedMonth
+        ? `${message} 仍显示 ${state.selectedMonth} 的结果。` : message;
+      retry.onclick = () => loadReturns(month);
+      retry.hidden = false;
+      if (state.data) {
+        renderMonthSelect();
       } else {
-        $("#returnMetricGrid").innerHTML = "";
+        updateMetrics([]);
+        $("#returnTrendChart").innerHTML = `<div class="empty-state"><strong>无法读取退款数据</strong>${escapeHtml(message)}</div>`;
       }
-      $("#returnTrendChart").innerHTML = `<div class="empty-state"><strong>无法读取退款数据</strong>${escapeHtml(error.message)}</div>`;
     } finally {
-      state.loading = false;
+      if (activeRequest === controller) activeRequest = null;
     }
   }
 
@@ -346,11 +391,7 @@
       $("#returnStatusDetail").textContent = "可在数据导入页面扫描 source/Return_Orders，或直接上传月度退款报表。";
       $("#returnDateRange").textContent = "";
       renderAccountSummary();
-      if (window.workbenchReactUI?.updateReturnMetrics) {
-        window.workbenchReactUI.updateReturnMetrics([]);
-      } else {
-        $("#returnMetricGrid").innerHTML = "";
-      }
+      updateMetrics([]);
       $("#returnTrendChart").innerHTML = `<div class="empty-state"><strong>等待退款报表</strong>上传后，这里会显示月度退款率与款色码下钻。</div>`;
       renderTrendSeriesControl();
       $("#returnReasonList").innerHTML = "";
@@ -379,17 +420,7 @@
       { key: "seller-amount", label: "卖家承担", value: money(summary.sellerAmount), note: `沃尔玛承担 ${money(summary.walmartAmount)}`, tone: "default" },
       { key: "affected", label: "受影响范围", value: `${integer(summary.affectedParents)} 款`, note: `${integer(summary.affectedSkus)} 个已映射 SKU`, tone: "focus" },
     ];
-    if (window.workbenchReactUI?.updateReturnMetrics) {
-      window.workbenchReactUI.updateReturnMetrics(returnMetrics);
-    } else {
-      $("#returnMetricGrid").innerHTML = [
-        metric("已完成退款率", currentRefundRate(summary), `${integer(summary.completedUnits)} 件已完成`, "alert"),
-        metric("已退款金额", money(summary.refundAmount), `金额退款率 ${number(summary.salesRevenue) > 0 ? percent(summary.refundAmountRate) : "缺少分母"}`, "cost"),
-        metric("处理中", `${integer(summary.pendingUnits)} 件`, `已取消 ${integer(summary.cancelledUnits)} 件`, ""),
-        metric("卖家承担", money(summary.sellerAmount), `沃尔玛承担 ${money(summary.walmartAmount)}`, "cost"),
-        metric("受影响范围", `${integer(summary.affectedParents)} 款`, `${integer(summary.affectedSkus)} 个已映射 SKU`, ""),
-      ].join("");
-    }
+    updateMetrics(returnMetrics);
     renderTrendSeriesControl();
     renderTrend();
     renderBreakdown(state.data.reasons, "#returnReasonList");
@@ -424,6 +455,18 @@
       : `${text(account.firstMonth)} 至 ${text(account.lastMonth)}`;
   }
 
+  function updateMetrics(metrics) {
+    state.metrics = metrics;
+    if (window.workbenchReactUI?.updateReturnMetrics) {
+      window.workbenchReactUI.updateReturnMetrics(metrics);
+      return;
+    }
+    $("#returnMetricGrid").innerHTML = metrics.map(({ key, label, value, note, tone }) => {
+      const className = key === "refund-amount" || key === "seller-amount" ? "cost" : tone === "alert" ? "alert" : "";
+      return metric(label, value, note, className);
+    }).join("");
+  }
+
   function metric(label, value, note, className) {
     return `<article class="return-metric ${className}"><span>${label}</span><strong>${value}</strong><small>${note}</small></article>`;
   }
@@ -445,19 +488,30 @@
       .join("");
   }
 
-  function trendParents() {
-    const parents = new Map();
-    (state.data?.parentTrend || []).forEach((row) => {
-      if (!row.parentSku) return;
-      const current = parents.get(row.parentSku);
-      if (!current || text(current.itemName) === current.parentSku) {
-        parents.set(row.parentSku, {
-          parentSku: row.parentSku,
-          itemName: text(row.itemName, row.parentSku),
-        });
-      }
-    });
-    return [...parents.values()].sort((a, b) => compareStyleNo(a.parentSku, b.parentSku));
+  function groupByParent(rows) {
+    const groups = new Map();
+    for (const row of rows) {
+      if (!row.parentSku) continue;
+      if (!groups.has(row.parentSku)) groups.set(row.parentSku, []);
+      groups.get(row.parentSku).push(row);
+    }
+    return groups;
+  }
+
+  function indexReturns(data) {
+    const parents = [...(data.parentRows || [])].sort((a, b) => compareStyleNo(a.parentSku, b.parentSku));
+    const trend = groupByParent(data.parentTrend || []);
+    const trendParents = [...trend.keys()].sort(compareStyleNo);
+    return {
+      parents,
+      parentBySku: new Map(parents.map((row) => [row.parentSku, row])),
+      breakdownByParent: new Map((data.parentBreakdowns || []).map((row) => [row.parentSku, row])),
+      detailsByParent: groupByParent(data.details || []),
+      skuRowsByParent: groupByParent(data.skuRows || []),
+      trend,
+      trendParents,
+      trendStyleIndex: new Map(trendParents.map((sku, index) => [sku, index])),
+    };
   }
 
   const trendPalette = [
@@ -477,53 +531,40 @@
     };
   }
 
-  function renderTrendSeriesControl() {
+  function renderTrendSeriesControl(rebuildOptions = true) {
     const control = $("#returnTrendSeriesControl");
     const options = $("#returnTrendSeriesOptions");
     if (!control || !options) return;
-    const parents = trendParents();
-    const available = new Set(parents.map((row) => row.parentSku));
-    state.trendSelectedParents = new Set(
-      [...state.trendSelectedParents].filter((parentSku) => available.has(parentSku))
-    );
+    const parents = state.indexes?.trendParents || [];
+    for (const sku of state.trendSelectedParents) {
+      if (!state.indexes?.trend.has(sku)) state.trendSelectedParents.delete(sku);
+    }
     const selectedCount = state.trendSelectedParents.size;
-    const filteredParents = parents.filter((row) => fuzzySearchMatches(state.trendSearch, row.parentSku));
+    $("#returnTrendClearSelected").disabled = selectedCount === 0;
     $("#returnTrendSeriesSummary").textContent = selectedCount
       ? `店铺 + ${selectedCount} 个款号`
       : "仅店铺总体";
     control.classList.toggle("disabled", !parents.length);
+    if (!control.open || !rebuildOptions) return;
+    const filteredParents = state.trendSearch
+      ? parents.filter((parentSku) => fuzzySearchMatches(state.trendSearch, parentSku))
+      : parents;
     options.innerHTML = filteredParents.length
-      ? filteredParents.map((row) => {
-        const index = parents.findIndex((parent) => parent.parentSku === row.parentSku);
+      ? filteredParents.map((parentSku) => {
+        const index = state.indexes.trendStyleIndex.get(parentSku);
         const style = trendSeriesStyle(index);
-        const checked = state.trendSelectedParents.has(row.parentSku);
+        const checked = state.trendSelectedParents.has(parentSku);
         return `<label class="return-trend-series-option">
-          <input type="checkbox" data-return-trend-parent="${escapeHtml(row.parentSku)}" ${checked ? "checked" : ""}>
+          <input type="checkbox" data-return-trend-parent="${escapeHtml(parentSku)}" ${checked ? "checked" : ""}>
           <span class="return-trend-series-swatch ${style.dashClass}" style="--series-color:${style.color}" aria-hidden="true"></span>
-          <span class="mono">${escapeHtml(row.parentSku)}</span>
+          <span class="mono">${escapeHtml(parentSku)}</span>
         </label>`;
       }).join("")
       : `<div class="return-trend-series-empty">${parents.length ? "没有匹配的款号" : "产品库暂无可展示款号"}</div>`;
-    options.querySelectorAll("[data-return-trend-parent]").forEach((checkbox) => {
-      checkbox.addEventListener("change", () => {
-        if (checkbox.checked) state.trendSelectedParents.add(checkbox.dataset.returnTrendParent);
-        else state.trendSelectedParents.delete(checkbox.dataset.returnTrendParent);
-        renderTrendSeriesControl();
-        renderTrend();
-      });
-    });
-    const clearButton = $("#returnTrendClearSelected");
-    clearButton.disabled = selectedCount === 0;
-    clearButton.onclick = () => {
-      state.trendSelectedParents.clear();
-      renderTrendSeriesControl();
-      renderTrend();
-    };
   }
 
   function parentRows() {
-    return [...(state.data?.parentRows || [])]
-      .sort((a, b) => compareStyleNo(a.parentSku, b.parentSku));
+    return state.indexes?.parents || [];
   }
 
   function ensureSelectedParent() {
@@ -534,7 +575,7 @@
       state.selectedSize = null;
       return;
     }
-    if (parents.some((row) => row.parentSku === state.selectedParentSku)) return;
+    if (state.indexes?.parentBySku.has(state.selectedParentSku)) return;
     const priority = [...parents].sort((a, b) => number(b.completedRate) - number(a.completedRate)
       || number(b.completedUnits) - number(a.completedUnits))[0];
     state.selectedParentSku = priority.parentSku;
@@ -543,12 +584,11 @@
   }
 
   function selectedParentRow() {
-    return parentRows().find((row) => row.parentSku === state.selectedParentSku) || null;
+    return state.indexes?.parentBySku.get(state.selectedParentSku) || null;
   }
 
   function selectedParentBreakdown() {
-    return (state.data?.parentBreakdowns || [])
-      .find((item) => item.parentSku === state.selectedParentSku) || null;
+    return state.indexes?.breakdownByParent.get(state.selectedParentSku) || null;
   }
 
   function renderParentSelect() {
@@ -592,7 +632,7 @@
   }
 
   function renderScopedAnalysis() {
-    renderParentSelect();
+    $("#returnParentSelect").value = state.selectedParentSku || "";
     renderScopeContext();
     renderSelectedDimensions();
     syncGroupButtons();
@@ -601,7 +641,7 @@
   }
 
   function applyParentScope(parentSku, drillToSku) {
-    if (!parentRows().some((row) => row.parentSku === parentSku)) return false;
+    if (!state.indexes?.parentBySku.has(parentSku)) return false;
     state.selectedParentSku = parentSku;
     state.selectedColor = null;
     state.selectedSize = null;
@@ -636,27 +676,26 @@
   }
 
   function matchesScope(row) {
-    if (!state.selectedParentSku || row.parentSku !== state.selectedParentSku) return false;
     if (state.selectedColor && text(row.color, "未识别") !== state.selectedColor) return false;
     if (state.selectedSize && text(row.size, "未识别") !== state.selectedSize) return false;
     return true;
   }
 
   function scopedSkuRows() {
-    return (state.data?.skuRows || []).filter(matchesScope);
+    return (state.indexes?.skuRowsByParent.get(state.selectedParentSku) || []).filter(matchesScope);
   }
 
   function scopedDetailRows() {
-    return (state.data?.details || []).filter(matchesScope);
+    return (state.indexes?.detailsByParent.get(state.selectedParentSku) || []).filter(matchesScope);
   }
 
   function renderTrend() {
+    if (!state.data || !state.indexes) return;
     const chart = $("#returnTrendChart");
     const accountRows = (state.data.trend || []).filter((row) => (
       row.month >= state.data.meta.firstMonth && row.month <= state.data.meta.latestMonth
     ));
-    const parents = trendParents();
-    const visibleParents = parents.filter((row) => state.trendSelectedParents.has(row.parentSku));
+    const visibleParents = [...state.trendSelectedParents].sort(compareStyleNo);
     const showOverall = state.trendShowOverall;
     $("#returnTrendSubtitle").textContent = visibleParents.length
       ? (showOverall ? `店铺总体与 ${visibleParents.length} 个已选款号对比` : `已隐藏店铺总体，对比 ${visibleParents.length} 个款号`)
@@ -665,18 +704,15 @@
       chart.innerHTML = `<div class="empty-state"><strong>没有月度趋势</strong>当前退款明细还不能形成月份序列。</div>`;
       return;
     }
-    const parentTrend = state.data.parentTrend || [];
-    const parentSeries = visibleParents.map((parent) => {
-      const byMonth = new Map(parentTrend
-        .filter((row) => row.parentSku === parent.parentSku)
+    const parentSeries = visibleParents.map((parentSku) => {
+      const byMonth = new Map((state.indexes.trend.get(parentSku) || [])
         .map((row) => [row.month, row]));
       return {
-        ...parent,
-        ...trendSeriesStyle(parents.findIndex((row) => row.parentSku === parent.parentSku)),
-        label: parent.parentSku,
+        ...trendSeriesStyle(state.indexes.trendStyleIndex.get(parentSku)),
+        label: parentSku,
         account: false,
         rows: accountRows.map((accountRow) => byMonth.get(accountRow.month) || {
-          parentSku: parent.parentSku,
+          parentSku,
           month: accountRow.month,
           completedRate: 0,
         }),
@@ -721,10 +757,11 @@
     const bottom = compact ? 34 : 42;
     const plotWidth = width - left - right;
     const plotHeight = height - top - bottom;
-    const maxRate = Math.max(
-      ...series.flatMap((item) => item.rows.map((row) => number(row.completedRate))),
-      .01
-    ) * 1.15;
+    let maxRate = .01;
+    for (const item of series) {
+      for (const row of item.rows) maxRate = Math.max(maxRate, number(row.completedRate));
+    }
+    maxRate *= 1.15;
     const xFor = (index) => accountRows.length === 1
       ? left + plotWidth / 2
       : left + index / (accountRows.length - 1) * plotWidth;
@@ -807,11 +844,21 @@
     const axis = $("#returnTrendHoverAxis");
     const axisHit = $("#returnTrendAxisHit");
     const pointGroups = [...chart.querySelectorAll(".return-chart-point-group")];
+    const pointsByMonth = new Map();
+    for (const point of pointGroups) {
+      const index = number(point.dataset.monthIndex);
+      if (!pointsByMonth.has(index)) pointsByMonth.set(index, []);
+      pointsByMonth.get(index).push(point);
+    }
+    let activePoints = [];
+    let activeAxisMonth = null;
     const clearActivePoints = () => {
-      pointGroups.forEach((point) => {
+      activePoints.forEach((point) => {
         point.classList.remove("active");
         point.removeAttribute("aria-describedby");
       });
+      activePoints = [];
+      activeAxisMonth = null;
     };
     const hideTooltip = () => {
       clearActivePoints();
@@ -844,16 +891,18 @@
       positionTooltip(centerX - 12, tooltipTop);
       point.classList.add("active");
       point.setAttribute("aria-describedby", tooltip.id);
+      activePoints = [point];
     };
     const showAxisTooltip = (monthIndex) => {
+      if (monthIndex === activeAxisMonth) return;
       const chartRect = chart.getBoundingClientRect();
       const svgRect = svg.getBoundingClientRect();
       const month = accountRows[monthIndex]?.month || "";
       const x = xFor(monthIndex);
       clearActivePoints();
-      pointGroups
-        .filter((point) => number(point.dataset.monthIndex) === monthIndex)
-        .forEach((point) => point.classList.add("active"));
+      activeAxisMonth = monthIndex;
+      activePoints = pointsByMonth.get(monthIndex) || [];
+      activePoints.forEach((point) => point.classList.add("active"));
       tooltip.classList.add("axis-mode");
       tooltip.innerHTML = `
         <strong>${escapeHtml(month)}</strong>
@@ -875,9 +924,9 @@
     const monthIndexForPointer = (event) => {
       const svgRect = svg.getBoundingClientRect();
       const pointerX = (event.clientX - svgRect.left) / svgRect.width * width;
-      return accountRows.reduce((nearest, row, index) => (
-        Math.abs(xFor(index) - pointerX) < Math.abs(xFor(nearest) - pointerX) ? index : nearest
-      ), 0);
+      const lastIndex = accountRows.length - 1;
+      const nearest = Math.round((pointerX - left) / plotWidth * lastIndex);
+      return Math.max(0, Math.min(lastIndex, nearest));
     };
     axisHit.addEventListener("pointermove", (event) => showAxisTooltip(monthIndexForPointer(event)));
     axisHit.addEventListener("pointerleave", hideTooltip);
@@ -931,8 +980,7 @@
 
   function overviewRows() {
     if (!state.data) return [];
-    if (state.group === "parent") return [...(state.data.parentRows || [])]
-      .sort((a, b) => compareStyleNo(a.parentSku, b.parentSku));
+    if (state.group === "parent") return parentRows();
     return scopedSkuRows().sort(compareCumulativePriority);
   }
 

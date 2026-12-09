@@ -46,12 +46,26 @@ public class SalesDataService {
             throw new IllegalArgumentException("自定义时间范围必须同时提供开始日期和结束日期。");
         }
         int days = Math.max(1, Math.min(requestedDays, 365));
+        // Seek to each end of the workspace order-date index. An aggregate over this joined view
+        // scans all historical order rows every time the user changes the date range.
         Map<String, Object> bounds = jdbc.queryForMap("""
-                select min(orders.order_date) as first_date,
-                       max(orders.order_date) as latest_date
-                  from wm_ads_order_record_valid orders
-                  join wm_ads_import_file file
-                    on file.id = orders.import_file_id and file.active = true
+                select (
+                    select orders.order_date
+                      from wm_ads_order_record_valid orders
+                      join wm_ads_import_file file
+                        on file.id = orders.import_file_id and file.active = true
+                     where orders.order_date is not null
+                     order by orders.order_date asc
+                     limit 1
+                ) as first_date, (
+                    select orders.order_date
+                      from wm_ads_order_record_valid orders
+                      join wm_ads_import_file file
+                        on file.id = orders.import_file_id and file.active = true
+                     where orders.order_date is not null
+                     order by orders.order_date desc
+                     limit 1
+                ) as latest_date
                 """, new MapSqlParameterSource());
         LocalDate firstDate = localDate(bounds.get("first_date"));
         LocalDate latestDate = localDate(bounds.get("latest_date"));
@@ -83,18 +97,11 @@ public class SalesDataService {
         // 折线图最少展示 7 天：以选中周期结束日为终点，向前取 max(7, 选中跨度) 天；与 daily 解耦，不污染 KPI
         int trendDays = Math.max(7, days);
         LocalDate trendStart = currentEnd.minusDays(trendDays - 1L);
-        final List<DailyRow> trendDaily;
-        final List<DailyRow> daily;
-        if (!trendStart.isAfter(currentStart)) {
-            trendDaily = loadDaily(trendStart, currentEnd);
-            final LocalDate filterStart = currentStart;
-            daily = trendDaily.stream()
-                    .filter(row -> !row.date().isBefore(filterStart))
-                    .toList();
-        } else {
-            daily = loadDaily(currentStart, currentEnd);
-            trendDaily = loadDaily(trendStart, currentEnd);
-        }
+        List<DailyRow> trendDaily = loadDaily(trendStart, currentEnd);
+        LocalDate filterStart = currentStart;
+        List<DailyRow> daily = trendStart.equals(currentStart)
+                ? trendDaily
+                : trendDaily.stream().filter(row -> !row.date().isBefore(filterStart)).toList();
         Map<String, SalesAggregate> sales = loadSkuSales(window);
         Map<String, ProductInfo> products = loadProducts();
         InventorySnapshotData inventorySnapshot = loadLatestInventory();

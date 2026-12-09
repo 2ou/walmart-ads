@@ -1,0 +1,33 @@
+.workbench #view-data-center .data-center-wfs-mcp-card .wfs-mcp-details {
+  display: grid;
+  gap: 5px;
+  min-inline-size: 0;
+}
+
+.workbench #view-data-center .data-center-wfs-mcp-card .wfs-mcp-snapshot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 7px;
+  align-items: baseline;
+  color: var(--wb-muted, #626267);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.workbench #view-data-center .wfs-mcp-snapshot strong {
+  color: var(--wb-ink, #1d1d1f);
+  font-weight: 650;
+}
+
+.workbench #view-data-center .wfs-mcp-snapshot time {
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench #view-data-center .data-center-wfs-mcp-card .wfs-mcp-note {
+  margin: 0;
+  color: var(--wb-muted, #626267);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

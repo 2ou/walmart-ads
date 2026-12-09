@@ -17,6 +17,9 @@ public interface DocumentImportTool {
 
     ImportOutcome importDocument(Path archivePath, ImportFile file) throws IOException;
 
-    record ImportOutcome(int sourceRows, int importedRows) {
+    record ImportOutcome(int sourceRows, int importedRows, ReturnImportSummary returnSummary) {
+        public ImportOutcome(int sourceRows, int importedRows) {
+            this(sourceRows, importedRows, null);
+        }
     }
 }

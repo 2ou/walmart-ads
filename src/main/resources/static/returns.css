@@ -326,6 +326,12 @@
   gap: 12px;
   margin-bottom: 14px;
 }
+#returnStatusBanner {
+  flex-wrap: wrap;
+}
+#returnRetryLoad[hidden] {
+  display: none;
+}
 .return-metric {
   min-height: 116px;
   display: flex;

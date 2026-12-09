@@ -36,6 +36,7 @@ import com.ai.walmartads.importing.repository.SkuMappingRepository;
 import com.ai.walmartads.importing.repository.ShipmentLogisticsRepository;
 import com.ai.walmartads.importing.repository.ShipmentRecordRepository;
 import com.ai.walmartads.inventory.application.TransitInventoryService;
+import com.ai.walmartads.inventory.application.LingxingWfsShipmentService;
 import com.ai.walmartads.inventory.application.ReplenishmentPlanCache;
 import com.ai.walmartads.workspace.WorkspaceContext;
 import org.slf4j.Logger;
@@ -49,6 +50,7 @@ import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HexFormat;
@@ -84,6 +86,7 @@ public class FileImportProcessor {
     private final ShipmentWorkbookParser shipmentParser;
     private final ShipmentLogisticsWorkbookParser shipmentLogisticsParser;
     private final ShipmentRecordRepository shipmentRepository;
+    private final LingxingWfsShipmentService wfsShipmentService;
     private final ShipmentLogisticsRepository shipmentLogisticsRepository;
     private final TransitInventoryService transitInventoryService;
     private final ReplenishmentPlanCache replenishmentPlanCache;
@@ -114,6 +117,7 @@ public class FileImportProcessor {
             ShipmentWorkbookParser shipmentParser,
             ShipmentLogisticsWorkbookParser shipmentLogisticsParser,
             ShipmentRecordRepository shipmentRepository,
+            LingxingWfsShipmentService wfsShipmentService,
             ShipmentLogisticsRepository shipmentLogisticsRepository,
             TransitInventoryService transitInventoryService,
             ReplenishmentPlanCache replenishmentPlanCache
@@ -139,6 +143,7 @@ public class FileImportProcessor {
         this.shipmentParser = shipmentParser;
         this.shipmentLogisticsParser = shipmentLogisticsParser;
         this.shipmentRepository = shipmentRepository;
+        this.wfsShipmentService = wfsShipmentService;
         this.shipmentLogisticsRepository = shipmentLogisticsRepository;
         this.transitInventoryService = transitInventoryService;
         this.replenishmentPlanCache = replenishmentPlanCache;
@@ -224,6 +229,51 @@ public class FileImportProcessor {
                     "Browser memory import is not supported for " + file.getFileType());
         };
         return finishImport(file, result, sourceReference);
+    }
+
+    /** Imports multiple uploaded product workbooks in one atomic transaction. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public DocumentImportTool.ImportOutcome processUploadedProducts(
+            List<Long> fileIds,
+            List<byte[]> contents,
+            List<String> sourceReferences
+    ) throws IOException {
+        if (fileIds == null || contents == null || sourceReferences == null
+                || fileIds.isEmpty() || fileIds.size() != contents.size() || fileIds.size() != sourceReferences.size()) {
+            throw new IllegalArgumentException("批量产品导入参数无效");
+        }
+        List<ImportFile> files = new ArrayList<>(fileIds.size());
+        List<ProductRecord> allRecords = new ArrayList<>();
+        int totalSourceRows = 0;
+        List<Integer> perFileSourceRows = new ArrayList<>(fileIds.size());
+        List<Integer> perFileParsedRows = new ArrayList<>(fileIds.size());
+        for (int i = 0; i < fileIds.size(); i++) {
+            Long fileId = fileIds.get(i);
+            ImportFile file = fileRepository.findById(fileId)
+                    .orElseThrow(() -> new IllegalArgumentException("导入文件记录不存在：" + fileId));
+            if (file.getFileType() != ImportFileType.PRODUCT) {
+                throw new IllegalArgumentException("批量产品导入仅支持产品资料文件");
+            }
+            ParsedRows<ProductRecord> parsed = productParser.parse(contents.get(i), file);
+            files.add(file);
+            totalSourceRows += parsed.sourceRowCount();
+            allRecords.addAll(parsed.rows());
+            perFileSourceRows.add(parsed.sourceRowCount());
+            perFileParsedRows.add(parsed.rows().size());
+        }
+        DocumentImportTool.ImportOutcome result = saveProducts(
+                new ParsedRows<>(totalSourceRows, allRecords),
+                files.getFirst()
+        );
+        for (int i = 0; i < files.size(); i++) {
+            files.get(i).imported(sourceReferences.get(i), perFileSourceRows.get(i), perFileParsedRows.get(i));
+        }
+        try {
+            replenishmentPlanCache.refreshAfterSuccessfulImport(ImportFileType.PRODUCT);
+        } catch (RuntimeException exception) {
+            log.warn("Replenishment forecast refresh failed after batch importing PRODUCT: {}", exception.getMessage());
+        }
+        return result;
     }
 
     private DocumentImportTool.ImportOutcome finishImport(
@@ -429,12 +479,45 @@ public class FileImportProcessor {
             ParsedRows<ReturnOrderRecord> parsed,
             ImportFile file
     ) {
+        ImportFile previousActive = file.getReportDate() == null
+                ? null
+                : fileRepository.findFirstByFileTypeAndReportDateAndActiveTrueAndIdNotOrderByIdDesc(
+                        file.getFileType(),
+                        file.getReportDate(),
+                        file.getId()
+                ).orElse(null);
+        List<ReturnOrderRecordRepository.RowSnapshot> previousRows = previousActive == null
+                ? List.of()
+                : returnOrderRepository.findSnapshotsByImportFileId(previousActive.getId());
+        ReturnImportSummary summary = ReturnImportSummary.summarizeWithPreviousSnapshots(
+                file.getReportDate(),
+                previousActive == null ? null : previousActive.getCreatedAt(),
+                previousRows,
+                parsed.rows()
+        );
         deleteSupersededReturnMonthRows(file);
         returnOrderRepository.saveAll(parsed.rows());
         if (returnAnalyticsService != null) {
             returnAnalyticsService.invalidate();
         }
-        return new DocumentImportTool.ImportOutcome(parsed.sourceRowCount(), parsed.rows().size());
+        return new DocumentImportTool.ImportOutcome(parsed.sourceRowCount(), parsed.rows().size(), summary);
+    }
+
+    @Transactional(readOnly = true)
+    public ReturnImportSummary summarizeUnchangedReturnMonth(java.time.LocalDate reportDate) {
+        if (reportDate == null) {
+            return null;
+        }
+        ImportFile currentActive = fileRepository.findFirstByFileTypeAndReportDateAndActiveTrueOrderByIdDesc(
+                ImportFileType.RETURN_ORDER,
+                reportDate
+        ).orElse(null);
+        if (currentActive == null) {
+            return null;
+        }
+        List<ReturnOrderRecordRepository.RowSnapshot> rows =
+                returnOrderRepository.findSnapshotsByImportFileId(currentActive.getId());
+        return ReturnImportSummary.summarizeSnapshots(reportDate, currentActive.getCreatedAt(), rows, rows, true);
     }
 
     /**
@@ -528,6 +611,7 @@ public class FileImportProcessor {
     }
 
     private DocumentImportTool.ImportOutcome saveShipments(ParsedRows<ShipmentRecord> parsed, ImportFile file) {
+        wfsShipmentService.validateFallbackUpload(parsed.rows());
         deleteSupersededRowsByType(file, "发货记录", shipmentRepository::deleteByImportFileIdIn);
         shipmentRepository.deactivateAllCurrentVersions();
         shipmentRepository.saveAll(parsed.rows());

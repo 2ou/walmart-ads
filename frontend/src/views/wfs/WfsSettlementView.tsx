@@ -3,6 +3,8 @@ import { ConfigProvider, Input, InputNumber, Select } from 'antd';
 import type { TableProps } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import {
+  AppleDatePicker,
+  ApplePeriodSelect,
   FileUploadDropzone,
   HeroButton,
   HeroChip,
@@ -453,7 +455,7 @@ export const WfsSettlementView: React.FC = () => {
     <>
       <div className="wb-filter-field">
         <label className="wb-filter-field-label" htmlFor="wfs-settlement-period">报表周期</label>
-        <Select
+        <ApplePeriodSelect
           id="wfs-settlement-period"
           value={draftFilters.period}
           options={periodOptions}
@@ -462,22 +464,18 @@ export const WfsSettlementView: React.FC = () => {
       </div>
       <div className="wb-filter-field">
         <label className="wb-filter-field-label" htmlFor="wfs-settlement-transactionFrom">交易开始日</label>
-        <Input
+        <AppleDatePicker
           id="wfs-settlement-transactionFrom"
-          name="transactionFrom"
-          type="date"
           value={draftFilters.transactionFrom}
-          onChange={(e) => setDraftFilters((prev) => ({ ...prev, transactionFrom: e.target.value }))}
+          onChange={(date) => setDraftFilters((prev) => ({ ...prev, transactionFrom: date }))}
         />
       </div>
       <div className="wb-filter-field">
         <label className="wb-filter-field-label" htmlFor="wfs-settlement-transactionTo">交易结束日</label>
-        <Input
+        <AppleDatePicker
           id="wfs-settlement-transactionTo"
-          name="transactionTo"
-          type="date"
           value={draftFilters.transactionTo}
-          onChange={(e) => setDraftFilters((prev) => ({ ...prev, transactionTo: e.target.value }))}
+          onChange={(date) => setDraftFilters((prev) => ({ ...prev, transactionTo: date }))}
         />
       </div>
       <div className="wb-filter-field">

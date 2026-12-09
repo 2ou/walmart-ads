@@ -38,17 +38,28 @@ public class RefundRateService {
     }
 
     public Map<String, BigDecimal> ratesByParent() {
+        return loadSnapshot().rates();
+    }
+
+    public Map<String, ParentRefundStat> statsByParent() {
+        return loadSnapshot().stats();
+    }
+
+    private Snapshot loadSnapshot() {
         String fingerprint = fingerprint();
         long now = System.nanoTime();
         Snapshot current = snapshot;
         if (current != null
                 && current.fingerprint().equals(fingerprint)
                 && current.expiresAtNanos() > now) {
-            return current.rates();
+            return current;
         }
-        Map<String, BigDecimal> rates = computeRates();
-        snapshot = new Snapshot(fingerprint, rates, now + CACHE_TTL_NANOS);
-        return rates;
+        Map<String, ParentRefundStat> stats = computeStats();
+        Map<String, BigDecimal> rates = new LinkedHashMap<>(stats.size());
+        stats.forEach((sku, stat) -> rates.put(sku, stat.rate()));
+        Snapshot refreshed = new Snapshot(fingerprint, rates, stats, now + CACHE_TTL_NANOS);
+        snapshot = refreshed;
+        return refreshed;
     }
 
     /** 供数据变更路径显式失效（非必需 —— 指纹机制已覆盖导入与同步写入）。 */
@@ -79,8 +90,8 @@ public class RefundRateService {
                 """, new MapSqlParameterSource(), String.class);
     }
 
-    private Map<String, BigDecimal> computeRates() {
-        Map<String, BigDecimal> result = new LinkedHashMap<>();
+    private Map<String, ParentRefundStat> computeStats() {
+        Map<String, ParentRefundStat> result = new LinkedHashMap<>();
         List<Map<String, Object>> rows = jdbc.queryForList(ReturnQuerySupport.ACTIVE_RETURN_CTE + """
                 , refund_period as (
                     select min(r.report_month) as start_month,
@@ -98,6 +109,8 @@ public class RefundRateService {
                      group by coalesce(r.parent_sku, m.parent_sku)
                 )
                 select rp.parent_sku as parent_sku,
+                       coalesce(rp.refunded_units, 0) as refunded_units,
+                       coalesce(o.sold_units, 0) as sold_units,
                        case when coalesce(o.sold_units, 0) > 0
                             then rp.refunded_units / o.sold_units else null end as refund_rate
                   from return_parent rp
@@ -120,11 +133,31 @@ public class RefundRateService {
             }
             String parentSku = String.valueOf(parentValue);
             BigDecimal rate = rateValue instanceof BigDecimal decimal ? decimal : new BigDecimal(String.valueOf(rateValue));
-            result.put(parentSku, rate);
+            int soldUnits = toInt(row.get("sold_units"));
+            int refundedUnits = toInt(row.get("refunded_units"));
+            result.put(parentSku, new ParentRefundStat(rate, soldUnits, refundedUnits));
         }
         return result;
     }
 
-    private record Snapshot(String fingerprint, Map<String, BigDecimal> rates, long expiresAtNanos) {
+    private static int toInt(Object value) {
+        if (value == null) return 0;
+        if (value instanceof Number n) return (int) Math.round(n.doubleValue());
+        try {
+            return (int) Math.round(Double.parseDouble(String.valueOf(value).trim()));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    public record ParentRefundStat(BigDecimal rate, int soldUnits, int refundedUnits) {
+    }
+
+    private record Snapshot(
+            String fingerprint,
+            Map<String, BigDecimal> rates,
+            Map<String, ParentRefundStat> stats,
+            long expiresAtNanos
+    ) {
     }
 }

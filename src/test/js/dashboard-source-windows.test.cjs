@@ -23,6 +23,20 @@ function section(from, until) {
   assert.ok(start >= 0 && end > start);
   return html.slice(start, end);
 }
+test("the persistent header date represents local sales only and never invents a date", () => {
+  const root = { textContent: "日期待确认" };
+  const ctx = vm.createContext({ $: () => root, DATA: { meta: { hasSalesData: true, orderLatestDate: "2026-12-06" } } });
+  vm.runInContext(section("function renderTopbarSalesDate(", "let latest = isoDate("), ctx);
+  vm.runInContext("renderTopbarSalesDate()", ctx);
+  assert.equal(root.textContent, "截至 2026-12-06");
+  vm.runInContext("renderTopbarSalesDate({ hasSalesData: false, latestDate: '2026-12-07' })", ctx);
+  assert.equal(root.textContent, "暂无数据");
+  vm.runInContext("renderTopbarSalesDate(null)", ctx);
+  assert.equal(root.textContent, "日期待确认");
+  assert.match(section('<header class="topbar">', "</header>"), /role="status"[^>]*>[\s\S]*id="topbarSalesDate"/);
+  assert.doesNotMatch(html, /sidebarSourceTime|已同步至美国当日/);
+});
+
 function fixture() {
   const rows = [];
   for (let day = 1; day <= 8; day++) rows.push({ date: `2026-11-0${day}`, hasSales: true, hasAds: day <= 7, orders: 10, revenue: 100, spend: day <= 7 ? 10 : 0, adSales: day <= 7 ? 30 : 0, adOrders: day <= 7 ? 2 : 0 });
@@ -89,7 +103,7 @@ test("local version polling reloads dashboard only when changed, without calling
     $: () => null,
     fetch: async (url) => { calls.push(url); return { ok: true, json: async () => ({ workspaceId: 1, revision }) }; },
     ensureDashboardData: async () => calls.push("local-data"),
-    renderDashboardFreshness: () => {}, showToast: () => {},
+    renderTopbarSalesDate: () => {}, renderDashboardFreshness: () => {}, showToast: () => {},
   });
   vm.runInContext(section("async function performDashboardRefresh(", "function renderAll("), ctx);
   await vm.runInContext("refreshDashboard()", ctx);
@@ -110,7 +124,7 @@ test("changing stores discards visible old-store data before rendering new data"
     emptyRow: () => "loading current store",
     fetch: async () => ({ ok: true, json: async () => ({ workspaceId: 2 }) }),
     ensureDashboardData: async () => { loads++; assert.equal(elements.get("#metricGrid").innerHTML, ""); ctx.DATA.meta.workspaceId = 2; ctx.dashboardDataLoaded = true; },
-    renderDashboardFreshness: () => {}, showToast: () => {},
+    renderTopbarSalesDate: () => {}, renderDashboardFreshness: () => {}, showToast: () => {},
   });
   vm.runInContext(section("async function performDashboardRefresh(", "function renderAll("), ctx);
   await vm.runInContext("refreshDashboard()", ctx);

@@ -1,0 +1,538 @@
+/* File intake and execution records inside the Data Center shell. */
+.workbench #dataCenterUploadPanel .data-center-upload-card {
+  overflow: visible;
+}
+
+.workbench #dataCenterUploadPanel .import-action-cluster {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px 12px;
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone-wrap {
+  padding: 0 16px 16px;
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone {
+  display: grid;
+  inline-size: 100%;
+  min-block-size: 96px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1.5px dashed rgba(22, 104, 214, .34);
+  border-radius: 13px;
+  color: var(--wb-ink, #1d1d1f);
+  background: linear-gradient(145deg, rgba(22, 104, 214, .05), rgba(255, 255, 255, .98));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .75);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease-out, background 150ms ease-out, box-shadow 150ms ease-out, transform 150ms ease-out;
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone:hover:not(:disabled) {
+  border-color: var(--wb-blue, #0071e3);
+  background: linear-gradient(145deg, rgba(22, 104, 214, .09), #ffffff);
+  box-shadow: 0 6px 18px -10px rgba(22, 104, 214, .28);
+  transform: translateY(-1px);
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone:active:not(:disabled) {
+  transform: scale(0.995);
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone:focus-visible {
+  outline: 2px solid var(--wb-blue, #0071e3);
+  outline-offset: 3px;
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone.is-dragging {
+  border-color: var(--wb-blue, #0071e3);
+  border-style: solid;
+  background: rgba(22, 104, 214, .11);
+  box-shadow: 0 0 0 4px rgba(22, 104, 214, .16), 0 12px 26px -12px rgba(16, 32, 58, .18);
+  transform: translateY(-2px);
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone[aria-busy="true"],
+.workbench #dataCenterUploadPanel .data-center-dropzone:disabled {
+  cursor: not-allowed;
+  opacity: .68;
+  transform: none;
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone[aria-busy="true"] {
+  cursor: wait;
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone-icon {
+  inline-size: 42px;
+  block-size: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  color: var(--wb-blue, #0071e3);
+  background: #ffffff;
+  box-shadow: 0 4px 12px rgba(16, 32, 58, .08);
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone-icon svg {
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone-copy {
+  display: grid;
+  min-inline-size: 0;
+  gap: 5px;
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone-copy strong {
+  color: var(--wb-ink, #1d1d1f);
+  font-size: .875rem;
+  font-weight: 680;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone-copy small {
+  color: var(--wb-muted, #626267);
+  font-size: .75rem;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.workbench #dataCenterUploadPanel .data-center-dropzone-action {
+  flex: 0 0 auto;
+  padding: 7px 11px;
+  border: 1px solid rgba(22, 104, 214, .26);
+  border-radius: 8px;
+  color: var(--wb-blue, #0071e3);
+  background: #ffffff;
+  font-size: .75rem;
+  font-weight: 680;
+  white-space: nowrap;
+}
+
+/* 月度退款导入变化说明卡片 */
+.workbench #dataCenterUploadPanel .return-import-summary-card {
+  margin-top: 14px;
+}
+
+.workbench #dataCenterUploadPanel .return-import-summary-card[hidden] {
+  display: none;
+}
+
+.workbench #dataCenterUploadPanel .return-import-summary-body {
+  display: grid;
+  gap: 12px;
+  padding: 12px 16px 16px;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-month {
+  display: grid;
+  gap: 10px;
+  padding: 13px 15px;
+  border: 1px solid var(--wb-hairline, rgba(0, 0, 0, .09));
+  border-radius: 12px;
+  background: var(--wb-inset, #f8f9fb);
+}
+
+.workbench #dataCenterUploadPanel .return-diff-month.is-failed {
+  border-color: rgba(208, 52, 58, .32);
+  background: rgba(208, 52, 58, .04);
+}
+
+.workbench #dataCenterUploadPanel .return-diff-month-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-month-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: .875rem;
+  color: var(--wb-ink, #1d1d1f);
+}
+
+.workbench #dataCenterUploadPanel .return-diff-filename,
+.workbench #dataCenterUploadPanel .return-diff-prev-time {
+  color: var(--wb-muted, #626267);
+  font-size: .75rem;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: .7rem;
+  font-weight: 680;
+  line-height: 1.4;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-badge.is-new {
+  background: rgba(0, 113, 227, .12);
+  color: #0056ad;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-badge.is-updated {
+  background: rgba(13, 125, 95, .13);
+  color: #0b6b50;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-badge.is-unchanged {
+  background: rgba(100, 110, 125, .13);
+  color: #4f5866;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-badge.is-failed {
+  background: rgba(208, 52, 58, .14);
+  color: #b5242a;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-metric {
+  display: grid;
+  gap: 4px;
+  padding: 9px 11px;
+  border: 1px solid var(--wb-hairline, rgba(0, 0, 0, .07));
+  border-radius: 9px;
+  background: var(--wb-surface, #ffffff);
+}
+
+.workbench #dataCenterUploadPanel .return-diff-metric > span {
+  color: var(--wb-muted, #626267);
+  font-size: .7rem;
+  font-weight: 600;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-metric > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-metric strong {
+  color: var(--wb-ink, #1d1d1f);
+  font-size: .8125rem;
+  font-weight: 700;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-sub,
+.workbench #dataCenterUploadPanel .return-diff-order-note {
+  color: var(--wb-secondary, #48484d);
+  font-size: .75rem;
+  line-height: 1.45;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-delta {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font: 650 .6875rem/1.35 var(--font-mono);
+}
+
+.workbench #dataCenterUploadPanel .return-diff-delta.is-up {
+  background: rgba(208, 52, 58, .12);
+  color: #b5242a;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-delta.is-down,
+.workbench #dataCenterUploadPanel .return-diff-delta.is-good {
+  background: rgba(11, 125, 95, .13);
+  color: #0b6b50;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-delta.is-warn {
+  background: rgba(217, 119, 6, .14);
+  color: #9a5504;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-delta.is-flat {
+  background: rgba(100, 110, 125, .11);
+  color: #505968;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-parents summary {
+  cursor: pointer;
+  color: var(--wb-blue, #0071e3);
+  font-size: .75rem;
+  font-weight: 650;
+  user-select: none;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-parent-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-parent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid var(--wb-hairline, rgba(0, 0, 0, .09));
+  border-radius: 8px;
+  background: var(--wb-surface, #ffffff);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-sku {
+  font-weight: 700;
+  color: var(--wb-ink, #1d1d1f);
+}
+
+.workbench #dataCenterUploadPanel .return-diff-parent-val {
+  color: var(--wb-secondary, #48484d);
+}
+
+.workbench #dataCenterUploadPanel .return-diff-parent-chip small {
+  color: var(--wb-muted, #626267);
+  font-size: .6875rem;
+}
+
+.workbench #dataCenterUploadPanel .return-diff-empty {
+  margin: 0;
+  color: #b5242a;
+  font-size: .8rem;
+}
+
+.workbench #dataCenterUploadPanel .import-scope {
+  min-inline-size: 0;
+}
+
+.workbench #dataCenterUploadPanel .import-scope-trigger {
+  min-block-size: 36px;
+  max-inline-size: 100%;
+  height: auto;
+  gap: 8px;
+}
+
+.workbench #dataCenterUploadPanel .import-scope-label {
+  display: inline;
+}
+
+.workbench #dataCenterUploadPanel .import-scope-count {
+  background: var(--wb-selected);
+  color: #0056ad;
+  font: 650 .75rem/1.4 var(--font-sans);
+}
+
+.workbench #dataCenterUploadPanel .import-help {
+  position: static;
+}
+
+.workbench #dataCenterUploadPanel .import-help-button {
+  inline-size: 36px;
+  min-block-size: 36px;
+  block-size: auto;
+  border-radius: var(--wb-control-radius);
+  background: var(--wb-surface);
+}
+
+.workbench #dataCenterUploadPanel :is(#pageImportScope, #pageImportHelp) {
+  position: absolute;
+  inset-block-start: calc(100% + 5px);
+  inset-block-end: auto;
+  inset-inline-start: 0;
+  inset-inline-end: auto;
+  width: min(27rem, calc(100vw - 48px));
+  width: min(27rem, calc(100cqi - 34px));
+  border-color: var(--wb-hairline);
+  border-radius: var(--wb-radius);
+  box-shadow: var(--wb-sheet-shadow);
+}
+
+.workbench #dataCenterUploadPanel #pageImportHelp {
+  inset-inline-start: 16px;
+}
+
+.workbench #dataCenterHistoryPanel:not([hidden]),
+.workbench #dataCenterHistoryPanel .data-center-archive-grid {
+  display: grid;
+  gap: var(--wb-gap);
+}
+
+.workbench #dataCenterHistoryPanel .data-center-archive-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+}
+
+.workbench #dataCenterHistoryPanel .data-center-history-panel {
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.workbench #dataCenterHistoryPanel :is(.data-center-workspace-run-list, .data-center-audit-list, .data-center-batch-scroll) {
+  max-block-size: 26rem;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.workbench #dataCenterHistoryPanel :is(.data-center-workspace-run-list, .data-center-audit-list) {
+  padding: 0 16px;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-workspace-run {
+  display: grid;
+  grid-template: "state copy metrics stamp" / max-content minmax(0, 1fr) auto minmax(0, max-content);
+  align-items: start;
+  gap: 6px 14px;
+  padding-block: 12px;
+  border-block-end-color: var(--wb-hairline);
+}
+
+.workbench #dataCenterHistoryPanel .data-center-workspace-run > .data-center-sync-state {
+  grid-area: state;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-workspace-run > .data-center-run-copy {
+  grid-area: copy;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-workspace-run-metrics {
+  grid-area: metrics;
+  display: flex;
+  flex-wrap: wrap;
+  color: var(--wb-secondary);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-workspace-run > time {
+  grid-area: stamp;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-run-copy {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-run-copy strong {
+  color: var(--wb-ink);
+  font-size: .8125rem;
+  white-space: normal;
+}
+
+.workbench #dataCenterHistoryPanel :is(.data-center-run-copy small, .data-center-history-audit p, time) {
+  min-inline-size: 0;
+  margin: 0;
+  color: var(--wb-muted);
+  font-size: .75rem;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-history-audit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px 12px;
+  padding: 12px 0;
+  border: 0;
+  border-block-end: 1px solid var(--wb-hairline);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-history-audit:last-child {
+  border-block-end: 0;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-history-audit p {
+  grid-column: 1 / -1;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-sync-state {
+  justify-self: start;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-batch-scroll table {
+  min-inline-size: 35rem;
+}
+
+.workbench #dataCenterHistoryPanel .data-center-batch-scroll thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--wb-inset);
+}
+
+@container wb-page (inline-size < 47rem) {
+  .workbench #dataCenterHistoryPanel .data-center-workspace-run {
+    grid-template: "state copy" "state metrics" "state stamp" / max-content minmax(0, 1fr);
+  }
+}
+
+@container wb-page (inline-size < 29rem) {
+  .workbench #dataCenterUploadPanel .import-action-cluster {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .workbench #dataCenterUploadPanel :is(.import-scope-trigger, #uploadImportPageButton) {
+    inline-size: 100%;
+  }
+
+  .workbench #dataCenterUploadPanel #uploadImportPageButton {
+    grid-column: 1 / -1;
+  }
+
+  .workbench #dataCenterUploadPanel .data-center-dropzone {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .workbench #dataCenterUploadPanel .data-center-dropzone-action {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .workbench #dataCenterHistoryPanel .data-center-workspace-run {
+    grid-template: "state stamp" "copy copy" "metrics metrics" / max-content minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench #dataCenterUploadPanel .data-center-dropzone {
+    transition: none;
+  }
+
+  .workbench #dataCenterUploadPanel .data-center-dropzone:hover:not(:disabled),
+  .workbench #dataCenterUploadPanel .data-center-dropzone:active:not(:disabled),
+  .workbench #dataCenterUploadPanel .data-center-dropzone.is-dragging {
+    transform: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .workbench #dataCenterUploadPanel :is(.import-help-button, .import-scope-trigger) {
+    min-block-size: 44px;
+  }
+
+  .workbench #dataCenterUploadPanel .import-help-button {
+    inline-size: 44px;
+  }
+}

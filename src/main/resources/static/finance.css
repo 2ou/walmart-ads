@@ -80,6 +80,17 @@
   font-weight: 650;
 }
 
+.finance-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.finance-mode-switch .finance-preset-btn {
+  padding-inline: 12px;
+}
+
 .finance-range-controls {
   display: flex;
   flex-wrap: wrap;
@@ -87,6 +98,100 @@
   justify-content: space-between;
   gap: 12px 16px;
   padding: 12px 18px 14px;
+}
+
+/* 自定义时间周期利润查询栏 */
+.finance-custom-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 18px 14px;
+}
+
+.finance-custom-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.finance-custom-dates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 10px;
+}
+
+.finance-custom-dates .finance-field {
+  min-width: 142px;
+}
+
+.finance-custom-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+}
+
+.finance-custom-btns .finance-est-apply,
+.finance-custom-btns .finance-est-reset {
+  min-height: 36px;
+  padding-inline: 13px;
+  border-radius: 9px;
+}
+
+.finance-custom-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--fin-line);
+}
+
+.finance-toggle-compact {
+  min-height: 32px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+.finance-custom-params {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-inline-start: auto;
+}
+
+.finance-est-field-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.finance-est-field-inline input[type="number"] {
+  width: 86px;
+  min-height: 30px;
+}
+
+.finance-est-badge.is-custom {
+  background: #0d6b6e;
+}
+
+.finance-legend-swatch.unsettled {
+  background: #d97706;
+  border-radius: 50%;
+}
+
+.finance-refund-basis-tag {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--yellow-soft);
+  color: #8c5a00;
+  font: 600 10px/1.3 var(--font-sans);
 }
 
 .finance-presets {
@@ -257,6 +362,11 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.finance-est-source-note {
+  flex-basis: 100%;
+  line-height: 1.5;
 }
 
 .finance-coverage-list li,
@@ -750,7 +860,10 @@
   right: 6px;
   z-index: 20;
   pointer-events: none;
+  width: max-content;
   min-width: 215px;
+  max-width: min(320px, calc(100% - 12px));
+  box-sizing: border-box;
   padding: 10px 12px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
@@ -764,9 +877,10 @@
 
 .finance-chart-tooltip .tt-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 4px 10px;
   padding-bottom: 6px;
   margin-bottom: 6px;
   border-bottom: 1px solid var(--line-soft);
@@ -776,11 +890,13 @@
 .finance-chart-tooltip .tt-period {
   font: 500 11px/1 var(--font-mono);
   color: var(--slate-dim);
+  white-space: nowrap;
 }
 
 .finance-chart-tooltip .tt-row {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
   gap: 14px;
 }
 
@@ -790,6 +906,7 @@
 
 .finance-chart-tooltip .tt-row strong {
   font-family: var(--font-mono);
+  white-space: nowrap;
 }
 
 .finance-chart-tooltip .tt-note {
@@ -1316,6 +1433,35 @@
   border-color: rgba(22, 104, 214, .35);
 }
 
+.finance-detail-btn.clearance-action {
+  color: var(--signal-orange);
+  border-color: rgba(201, 103, 12, .35);
+}
+
+.finance-detail-btn.clearance-action:hover {
+  background: var(--orange-soft);
+  border-color: rgba(201, 103, 12, .55);
+}
+
+.finance-detail-btn:disabled {
+  opacity: .6;
+  cursor: wait;
+}
+
+.finance-drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.finance-clearance-hint {
+  color: var(--signal-orange);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
 /* 款号跨月详情抽屉 */
 .finance-drawer {
   width: min(1040px, 94vw);
@@ -1414,6 +1560,10 @@
 @container finance (max-width: 740px) {
   .finance-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .finance-custom-params {
+    margin-inline-start: 0;
   }
 }
 

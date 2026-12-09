@@ -85,6 +85,10 @@ export interface WorkbenchBridge {
 }
 
 export interface WorkbenchReactUI {
+  mountLegacyDateField: (
+    container: HTMLElement,
+    props: WorkbenchDateFieldProps,
+  ) => WorkbenchDateFieldBinding;
   updateDashboardMetrics: (metrics: DashboardMetric[] | null) => void;
   updateSalesMetrics: (metrics: DashboardMetric[] | null) => void;
   updateProductMetrics: (metrics: DashboardMetric[] | null) => void;
@@ -97,7 +101,7 @@ export interface WorkbenchReactUI {
   updateForecastMetrics: (metrics: DashboardMetric[] | null) => void;
   updateDataCenterMetrics: (metrics: DashboardMetric[] | null) => void;
   updateReturnMetrics: (metrics: DashboardMetric[] | null) => void;
-  loadWfsView: (kind: 'settlement' | 'storage') => void;
+  loadWfsView: (kind: 'settlement' | 'storage' | 'fee-diagnosis') => void;
   loadLingxingView: () => void;
   loadSkuMatrixView: () => void;
   loadOperationsView: () => void;
@@ -105,6 +109,29 @@ export interface WorkbenchReactUI {
   loadReputationView: () => void;
   openReputationLowModal: () => void;
   loadAgentView: () => void;
+}
+
+export interface WorkbenchDateFieldProps {
+  id: string;
+  value: string;
+  disabled: boolean;
+  required: boolean;
+  invalid: boolean;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
+  ariaDescribedBy?: string;
+  options?: Array<{ value: string; label: string; disabled: boolean }>;
+  mode?: 'date' | 'datetime-local' | 'month' | 'time';
+  min?: string;
+  max?: string;
+  onChange: (value: string) => void;
+  onBlur: () => void;
+  onOpenChange: (open: boolean) => void;
+}
+
+export interface WorkbenchDateFieldBinding {
+  update: (props: WorkbenchDateFieldProps) => void;
+  unmount: () => void;
 }
 
 declare global {

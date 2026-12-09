@@ -1,5 +1,6 @@
 package com.ai.walmartads.inventory.application;
 
+import com.ai.walmartads.importing.domain.ShipmentRecord;
 import com.ai.walmartads.workspace.WorkspaceContext;
 import com.ai.walmartads.workspace.WorkspacePrincipal;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -9,6 +10,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -36,6 +38,7 @@ import java.util.Set;
  */
 @Service
 public class LingxingWfsShipmentService {
+    private static final long MCP_FRESHNESS_HOURS = 12;
 
     public static final Set<String> SOURCE_HOSTS = Set.of("czyx.lingxing.com", "gw.lingxingerp.com");
     public static final String SOURCE_PATH = "/mp-platform-warehouse-api/api/cargo/list";
@@ -113,6 +116,63 @@ public class LingxingWfsShipmentService {
             throw rejected("已有更新的货件快照");
         }
         return publish(MCP_SOURCE_URL, MCP_SOURCE_TYPE, shipments, capturedAt);
+    }
+
+    /** Called inside the file import transaction, before deleting or deactivating any rows. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void validateFallbackUpload(List<ShipmentRecord> rows) {
+        if (rows == null || rows.isEmpty()) {
+            throw new IllegalArgumentException("WFS 货件文件没有有效 SKU 明细，未替换原数据");
+        }
+        WorkspacePrincipal principal = WorkspaceContext.requirePrincipal();
+        long workspaceId = principal.workspaceId();
+        // Same workspace lock as MCP publication; neither path can publish against a stale check.
+        List<Long> locked = jdbc.queryForList("""
+                select id from wm_ads_workspace where id=? and status='ACTIVE' and store_id=? for update
+                """, Long.class, workspaceId, principal.storeId());
+        if (!principal.ready() || locked.isEmpty()) {
+            throw new IllegalArgumentException("店铺绑定无效，未替换原货件数据");
+        }
+        LocalDateTime latestMcp = jdbc.queryForObject("""
+                select max(coalesce(synced_at, created_at)) from wm_ads_shipment_record
+                 where workspace_id=? and source_type=?
+                """, LocalDateTime.class, workspaceId, MCP_SOURCE_TYPE);
+        if (mcpFresh(latestMcp, LocalDateTime.now())) {
+            throw new IllegalArgumentException("近 12 小时已有领星 MCP 货件快照，文件仅用于超时兜底；未替换原数据");
+        }
+
+        Map<String, String> statuses = new HashMap<>();
+        Set<ShipmentSku> keys = new HashSet<>();
+        for (ShipmentRecord row : rows) {
+            String shipmentNo = normalize(row.getShipmentNo());
+            String sku = normalize(row.getSku());
+            String status = normalize(row.getLocalStatus());
+            if (!StringUtils.hasText(shipmentNo) || !StringUtils.hasText(sku) || status == null
+                    || !(ACTIVE_STATUSES.contains(status) || "已完成".equals(status))) {
+                throw new IllegalArgumentException("WFS 货件文件包含不完整的货件号、SKU 或状态，未替换原数据");
+            }
+            String earlierStatus = statuses.putIfAbsent(shipmentNo, status);
+            if ((earlierStatus != null && !earlierStatus.equals(status)) || !keys.add(new ShipmentSku(shipmentNo, sku))) {
+                throw new IllegalArgumentException("WFS 货件文件包含重复货件 SKU 或同票状态冲突，未替换原数据");
+            }
+        }
+
+        List<ShipmentSku> openRows = jdbc.query("""
+                select shipment_no, sku from wm_ads_shipment_record
+                 where workspace_id=? and current_version=true
+                   and local_status in ('已申报','已发货','入库中') and receipt_difference > 0
+                """, (rs, ignored) -> new ShipmentSku(normalize(rs.getString("shipment_no")), normalize(rs.getString("sku"))), workspaceId);
+        long missing = openRows.stream().distinct()
+                .filter(row -> !keys.contains(row) && !"已完成".equals(statuses.get(row.shipmentNo())))
+                .count();
+        if (missing > 0) {
+            throw new IllegalArgumentException("WFS 货件文件缺少 " + missing
+                    + " 条之前尚未收齐的货件 SKU。请上传未筛选的完整货件表；若货件已结案，表中须明确标记已完成。原数据已保留");
+        }
+    }
+
+    private static boolean mcpFresh(LocalDateTime lastPublished, LocalDateTime now) {
+        return lastPublished != null && !lastPublished.isBefore(now.minusHours(MCP_FRESHNESS_HOURS));
     }
 
     private ImportSummary publish(String sourceUrl, String sourceType, ArrayNode shipments, LocalDateTime syncedAt) {
@@ -204,7 +264,7 @@ public class LingxingWfsShipmentService {
         long workspaceId = principal.workspaceId();
         if (fromMcp) {
             validateActiveCoverage(workspaceId, incomingStatuses, incomingKeys);
-            // Keep the legacy connector snapshot and one preceding MCP version for rollback/audit.
+            // Keep only the preceding MCP version for rollback/audit.
             jdbc.update("delete from wm_ads_shipment_record where workspace_id=? and source_type=? and current_version=false",
                     workspaceId, MCP_SOURCE_TYPE);
         } else {
@@ -225,6 +285,11 @@ public class LingxingWfsShipmentService {
                     receipt_difference, raw_payload, created_at
                 ) values (?, ?, ?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, args);
+        if (fromMcp) {
+            // Retire the obsolete connector rows only after a validated MCP replacement is written.
+            jdbc.update("delete from wm_ads_shipment_record where workspace_id=? and source_type=? and current_version=false",
+                    workspaceId, SOURCE_TYPE);
+        }
         jdbc.update("""
                 insert into wm_ads_lx_wfs_shipment_sync_log(
                     workspace_id, started_at, finished_at, status, source_shipment_count,
@@ -305,7 +370,7 @@ public class LingxingWfsShipmentService {
         }
         SourceAggregate active = rows.getFirst();
         boolean stale = MCP_SOURCE_TYPE.equals(active.sourceType())
-                ? active.activeAt() == null || active.activeAt().isBefore(LocalDateTime.now().minusHours(12))
+                ? !mcpFresh(active.activeAt(), LocalDateTime.now())
                 : SOURCE_TYPE.equals(active.sourceType()) && !LingxingSourcePolicy.isAutomaticFresh(active.activeAt());
         return new SourceStatus(active.sourceType(), active.activeAt(), active.shipmentCount(), active.itemCount(),
                 active.transitUnits() == null ? BigDecimal.ZERO : active.transitUnits(), stale);

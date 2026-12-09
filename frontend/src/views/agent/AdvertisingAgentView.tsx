@@ -19,6 +19,7 @@ import {
 } from '@ant-design/icons';
 import zhCN from 'antd/locale/zh_CN';
 import {
+  AppleDatePicker,
   AppleSegmentedTabs,
   HeroButton,
   HeroCard,
@@ -747,24 +748,22 @@ export const AdvertisingAgentView: React.FC = () => {
                             ]}
                           />
                         </div>
-                        <label className="wb-filter-field">
-                          <span className="wb-filter-field-label">开始日期</span>
-                          <Input
-                            size="small"
-                            type="date"
+                        <div className="wb-filter-field">
+                          <label className="wb-filter-field-label" htmlFor="agent-start-date">开始日期</label>
+                          <AppleDatePicker
+                            id="agent-start-date"
                             value={startDate}
-                            onChange={(e) => setStartDate(e.target.value)}
+                            onChange={setStartDate}
                           />
-                        </label>
-                        <label className="wb-filter-field">
-                          <span className="wb-filter-field-label">结束日期</span>
-                          <Input
-                            size="small"
-                            type="date"
+                        </div>
+                        <div className="wb-filter-field">
+                          <label className="wb-filter-field-label" htmlFor="agent-end-date">结束日期</label>
+                          <AppleDatePicker
+                            id="agent-end-date"
                             value={endDate}
-                            onChange={(e) => setEndDate(e.target.value)}
+                            onChange={setEndDate}
                           />
-                        </label>
+                        </div>
                       </div>
                     ),
                   },
